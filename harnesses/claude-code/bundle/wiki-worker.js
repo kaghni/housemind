@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // dist/src/hooks/wiki-worker.js
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync5, appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, rmSync } from "node:fs";
+import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, existsSync as existsSync5, appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, rmSync } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // dist/src/hooks/wiki-worker-spawn.js
@@ -550,38 +550,90 @@ async function uploadSummary(query2, params) {
 // dist/src/embeddings/client.js
 import { connect as connect2 } from "node:net";
 import { spawn } from "node:child_process";
-import { openSync as openSync2, closeSync as closeSync2, writeSync as writeSync2, unlinkSync as unlinkSync3, existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { openSync as openSync3, closeSync as closeSync3, writeSync as writeSync3, unlinkSync as unlinkSync3, existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join7 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-import { existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync4, chmodSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync as closeSync2, existsSync as existsSync2, lstatSync, mkdirSync as mkdirSync4, mkdtempSync, openSync as openSync2, readFileSync as readFileSync3, renameSync, writeFileSync as writeFileSync2, writeSync as writeSync2 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir as homedir5, userInfo } from "node:os";
 import { join as join6 } from "node:path";
 function defaultSocketDir() {
-  const preferred = join6(homedir5(), ".hivemind", "run");
-  if (process.platform !== "win32" && typeof process.getuid === "function") {
-    const sock = join6(preferred, `hivemind-embed-${process.getuid()}.sock`);
-    if (Buffer.byteLength(sock) > 100)
-      return `/tmp/hivemind-run-${process.getuid()}`;
+  const base = join6(homedir5(), ".hivemind");
+  const preferred = join6(base, "run");
+  if (process.platform === "win32" || typeof process.getuid !== "function")
+    return preferred;
+  if (fitsSocket(preferred))
+    return preferred;
+  const record = join6(base, "run-dir");
+  try {
+    const recorded = readFileSync3(record, "utf-8").trim();
+    if (recorded && fitsSocket(recorded) && isPrivateRunDir(recorded))
+      return recorded;
+  } catch {
   }
-  return preferred;
+  try {
+    mkdirSync4(base, { recursive: true, mode: 448 });
+    const dir = mkdtempSync("/tmp/hm-");
+    const tmp = `${record}.${process.pid}.tmp`;
+    writeFileSync2(tmp, dir + "\n", { mode: 384 });
+    renameSync(tmp, record);
+    return dir;
+  } catch {
+    return preferred;
+  }
+}
+function fitsSocket(dir) {
+  return Buffer.byteLength(join6(dir, `hivemind-embed-${process.getuid()}.sock`)) <= 100;
+}
+function isPrivateRunDir(dir) {
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory())
+      return false;
+    if (process.platform === "win32")
+      return true;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    return (st.mode & 63) === 0;
+  } catch {
+    return false;
+  }
 }
 function ensurePrivateRunDir(dir) {
   try {
-    mkdirSync4(dir, { recursive: true, mode: 448 });
-    const st = lstatSync(dir);
-    if (!st.isDirectory() || st.isSymbolicLink())
-      return false;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      return false;
-    if (process.platform !== "win32" && (st.mode & 63) !== 0)
-      chmodSync(dir, 448);
-    return true;
+    if (!existsSync2(dir))
+      mkdirSync4(dir, { recursive: true, mode: 448 });
   } catch {
     return false;
+  }
+  return isPrivateRunDir(dir);
+}
+function socketUsable(socketPath, dir) {
+  if (isPipePath(socketPath) && socketPath.endsWith("-unavailable"))
+    return false;
+  return isPrivateRunDir(dir);
+}
+function pipeSecret(dir) {
+  if (!ensurePrivateRunDir(dir))
+    return null;
+  const file = join6(dir, "pipe-secret");
+  try {
+    const fd = openSync2(file, "wx", 384);
+    try {
+      writeSync2(fd, randomBytes(16).toString("hex"));
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {
+  }
+  try {
+    const secret = readFileSync3(file, "utf-8").trim();
+    return /^[0-9a-f]{32}$/.test(secret) ? secret : null;
+  } catch {
+    return null;
   }
 }
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
@@ -601,8 +653,8 @@ function isPipePath(p) {
 }
 function socketPathFor(uid, dir = defaultSocketDir()) {
   if (process.platform === "win32") {
-    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+    const secret = pipeSecret(dir) ?? "unavailable";
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${secret}`;
   }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
@@ -813,12 +865,14 @@ var EmbedClient = class {
    * CLI — same failure mode, rarer trigger.
    */
   recycleDaemon(reportedPid) {
-    let pid = reportedPid;
-    if (pid === null) {
-      try {
-        pid = Number.parseInt(readFileSync3(this.pidPath, "utf-8").trim(), 10);
-      } catch {
-      }
+    let pid = null;
+    try {
+      pid = Number.parseInt(readFileSync4(this.pidPath, "utf-8").trim(), 10);
+    } catch {
+    }
+    if (reportedPid != null && pid !== reportedPid) {
+      log2(`recycle: daemon reported pid ${reportedPid} but pidfile says ${pid}; not killing`);
+      pid = null;
     }
     if (Number.isFinite(pid) && pid !== null && pid > 0 && socketMayExist(this.socketPath)) {
       try {
@@ -863,6 +917,11 @@ var EmbedClient = class {
   }
   connectOnce() {
     return new Promise((resolve2, reject) => {
+      if (!socketUsable(this.socketPath, this.socketDir)) {
+        log2(`refusing to connect: ${this.socketDir} is not a private directory owned by this user`);
+        reject(new Error("run dir is not private"));
+        return;
+      }
       const sock = connect2(this.socketPath);
       const to = setTimeout(() => {
         sock.destroy();
@@ -885,8 +944,8 @@ var EmbedClient = class {
     }
     let fd;
     try {
-      fd = openSync2(this.pidPath, "wx", 384);
-      writeSync2(fd, String(process.pid));
+      fd = openSync3(this.pidPath, "wx", 384);
+      writeSync3(fd, String(process.pid));
     } catch (e) {
       if (this.isPidFileStale()) {
         try {
@@ -894,8 +953,8 @@ var EmbedClient = class {
         } catch {
         }
         try {
-          fd = openSync2(this.pidPath, "wx", 384);
-          writeSync2(fd, String(process.pid));
+          fd = openSync3(this.pidPath, "wx", 384);
+          writeSync3(fd, String(process.pid));
         } catch {
           return;
         }
@@ -906,7 +965,7 @@ var EmbedClient = class {
     if (!this.daemonEntry || !existsSync3(this.daemonEntry)) {
       log2(`daemonEntry not configured or missing: ${this.daemonEntry}`);
       try {
-        closeSync2(fd);
+        closeSync3(fd);
         unlinkSync3(this.pidPath);
       } catch {
       }
@@ -925,12 +984,12 @@ var EmbedClient = class {
       child.unref();
       log2(`spawned daemon pid=${child.pid}`);
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
   }
   isPidFileStale() {
     try {
-      const raw = readFileSync3(this.pidPath, "utf-8").trim();
+      const raw = readFileSync4(this.pidPath, "utf-8").trim();
       const pid = Number(raw);
       if (!pid || Number.isNaN(pid))
         return true;
@@ -1030,7 +1089,7 @@ import { join as join9 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync4, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname3, join as join8 } from "node:path";
 var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join8(homedir7(), ".deeplake", "config.json");
@@ -1045,7 +1104,7 @@ function readUserConfig() {
     return _cache;
   }
   try {
-    const raw = readFileSync4(path, "utf-8");
+    const raw = readFileSync5(path, "utf-8");
     const parsed = JSON.parse(raw);
     _cache = isPlainObject(parsed) ? parsed : {};
   } catch {
@@ -1061,8 +1120,8 @@ function writeUserConfig(patch) {
   if (!existsSync4(dir))
     mkdirSync5(dir, { recursive: true });
   const tmp = `${path}.tmp.${process.pid}`;
-  writeFileSync2(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
-  renameSync(tmp, path);
+  writeFileSync3(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  renameSync2(tmp, path);
   _cache = merged;
   return merged;
 }
@@ -1143,7 +1202,7 @@ function embeddingsDisabled() {
 
 // dist/src/hooks/wiki-worker.js
 var dlog2 = (msg) => log("wiki-worker", msg);
-var cfg = JSON.parse(readFileSync5(process.argv[2], "utf-8"));
+var cfg = JSON.parse(readFileSync6(process.argv[2], "utf-8"));
 var tmpDir = cfg.tmpDir;
 var tmpJsonl = join10(tmpDir, "session.jsonl");
 var tmpSummary = join10(tmpDir, "summary.md");
@@ -1263,7 +1322,7 @@ async function main() {
         const match = existing.match(/\*\*JSONL offset\*\*:\s*(\d+)/);
         if (match)
           prevOffset = parseInt(match[1], 10);
-        writeFileSync3(tmpSummary, existing);
+        writeFileSync4(tmpSummary, existing);
         hasExistingSummary = true;
       }
     } catch (e) {
@@ -1298,12 +1357,12 @@ async function main() {
     if (truncated) {
       wlog(`a single event exceeded ${WIKI_JSONL_MAX_BYTES}B \u2014 truncated it to stay within the buffer`);
     }
-    writeFileSync3(tmpJsonl, kept.join("\n"));
+    writeFileSync4(tmpJsonl, kept.join("\n"));
     wlog(`found ${jsonlLines} events (${kept.length} new since offset ${prevOffset}) at ${jsonlServerPath}`);
     const prompt = cfg.promptTemplate.replace(/__JSONL__/g, tmpJsonl).replace(/__SUMMARY__/g, tmpSummary).replace(/__SESSION_ID__/g, cfg.sessionId).replace(/__PROJECT__/g, cfg.project).replace(/__PREV_OFFSET__/g, String(prevOffset)).replace(/__JSONL_LINES__/g, String(jsonlLines)).replace(/__JSONL_SERVER_PATH__/g, jsonlServerPath);
     wlog("running claude -p");
     let execSucceeded = false;
-    const summaryBeforeExec = existsSync5(tmpSummary) ? readFileSync5(tmpSummary, "utf-8") : null;
+    const summaryBeforeExec = existsSync5(tmpSummary) ? readFileSync6(tmpSummary, "utf-8") : null;
     try {
       const inv = buildClaudeInvocation(cfg.claudeBin, prompt, { read: [tmpJsonl, tmpSummary], write: tmpSummary });
       execFileSync2(inv.file, inv.args, {
@@ -1322,7 +1381,7 @@ async function main() {
       wlog(`claude -p failed: ${e.status ?? e.message}`);
     }
     if (existsSync5(tmpSummary)) {
-      const raw = readFileSync5(tmpSummary, "utf-8");
+      const raw = readFileSync6(tmpSummary, "utf-8");
       const summaryChanged = summaryBeforeExec === null ? raw.trim().length > 0 : raw !== summaryBeforeExec;
       if (!execSucceeded) {
         wlog(summaryChanged ? "claude -p failed after a partial summary write; skipping upload to avoid advancing the offset" : "claude -p failed without producing a new summary; skipping upload");

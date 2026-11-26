@@ -2610,38 +2610,90 @@ function reactSkillOpt(sessionId, prompt, agent) {
 // dist/src/embeddings/client.js
 import { connect as connect2 } from "node:net";
 import { spawn as spawn2 } from "node:child_process";
-import { openSync as openSync5, closeSync as closeSync5, writeSync as writeSync3, unlinkSync as unlinkSync7, existsSync as existsSync10, readFileSync as readFileSync13 } from "node:fs";
+import { openSync as openSync6, closeSync as closeSync6, writeSync as writeSync4, unlinkSync as unlinkSync7, existsSync as existsSync10, readFileSync as readFileSync14 } from "node:fs";
 import { homedir as homedir14 } from "node:os";
 import { join as join22 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-import { existsSync as existsSync9, lstatSync as lstatSync3, mkdirSync as mkdirSync13, chmodSync as chmodSync2 } from "node:fs";
-import { createHash as createHash2 } from "node:crypto";
+import { closeSync as closeSync5, existsSync as existsSync9, lstatSync as lstatSync3, mkdirSync as mkdirSync13, mkdtempSync, openSync as openSync5, readFileSync as readFileSync13, renameSync as renameSync5, writeFileSync as writeFileSync10, writeSync as writeSync3 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir as homedir13, userInfo as userInfo2 } from "node:os";
 import { join as join21 } from "node:path";
 function defaultSocketDir() {
-  const preferred = join21(homedir13(), ".hivemind", "run");
-  if (process.platform !== "win32" && typeof process.getuid === "function") {
-    const sock = join21(preferred, `hivemind-embed-${process.getuid()}.sock`);
-    if (Buffer.byteLength(sock) > 100)
-      return `/tmp/hivemind-run-${process.getuid()}`;
+  const base = join21(homedir13(), ".hivemind");
+  const preferred = join21(base, "run");
+  if (process.platform === "win32" || typeof process.getuid !== "function")
+    return preferred;
+  if (fitsSocket(preferred))
+    return preferred;
+  const record = join21(base, "run-dir");
+  try {
+    const recorded = readFileSync13(record, "utf-8").trim();
+    if (recorded && fitsSocket(recorded) && isPrivateRunDir(recorded))
+      return recorded;
+  } catch {
   }
-  return preferred;
+  try {
+    mkdirSync13(base, { recursive: true, mode: 448 });
+    const dir = mkdtempSync("/tmp/hm-");
+    const tmp = `${record}.${process.pid}.tmp`;
+    writeFileSync10(tmp, dir + "\n", { mode: 384 });
+    renameSync5(tmp, record);
+    return dir;
+  } catch {
+    return preferred;
+  }
+}
+function fitsSocket(dir) {
+  return Buffer.byteLength(join21(dir, `hivemind-embed-${process.getuid()}.sock`)) <= 100;
+}
+function isPrivateRunDir(dir) {
+  try {
+    const st = lstatSync3(dir);
+    if (st.isSymbolicLink() || !st.isDirectory())
+      return false;
+    if (process.platform === "win32")
+      return true;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    return (st.mode & 63) === 0;
+  } catch {
+    return false;
+  }
 }
 function ensurePrivateRunDir(dir) {
   try {
-    mkdirSync13(dir, { recursive: true, mode: 448 });
-    const st = lstatSync3(dir);
-    if (!st.isDirectory() || st.isSymbolicLink())
-      return false;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      return false;
-    if (process.platform !== "win32" && (st.mode & 63) !== 0)
-      chmodSync2(dir, 448);
-    return true;
+    if (!existsSync9(dir))
+      mkdirSync13(dir, { recursive: true, mode: 448 });
   } catch {
     return false;
+  }
+  return isPrivateRunDir(dir);
+}
+function socketUsable(socketPath, dir) {
+  if (isPipePath(socketPath) && socketPath.endsWith("-unavailable"))
+    return false;
+  return isPrivateRunDir(dir);
+}
+function pipeSecret(dir) {
+  if (!ensurePrivateRunDir(dir))
+    return null;
+  const file = join21(dir, "pipe-secret");
+  try {
+    const fd = openSync5(file, "wx", 384);
+    try {
+      writeSync3(fd, randomBytes(16).toString("hex"));
+    } finally {
+      closeSync5(fd);
+    }
+  } catch {
+  }
+  try {
+    const secret = readFileSync13(file, "utf-8").trim();
+    return /^[0-9a-f]{32}$/.test(secret) ? secret : null;
+  } catch {
+    return null;
   }
 }
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
@@ -2661,8 +2713,8 @@ function isPipePath(p) {
 }
 function socketPathFor(uid, dir = defaultSocketDir()) {
   if (process.platform === "win32") {
-    const tag = createHash2("sha256").update(dir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+    const secret = pipeSecret(dir) ?? "unavailable";
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${secret}`;
   }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
@@ -2873,12 +2925,14 @@ var EmbedClient = class {
    * CLI — same failure mode, rarer trigger.
    */
   recycleDaemon(reportedPid) {
-    let pid = reportedPid;
-    if (pid === null) {
-      try {
-        pid = Number.parseInt(readFileSync13(this.pidPath, "utf-8").trim(), 10);
-      } catch {
-      }
+    let pid = null;
+    try {
+      pid = Number.parseInt(readFileSync14(this.pidPath, "utf-8").trim(), 10);
+    } catch {
+    }
+    if (reportedPid != null && pid !== reportedPid) {
+      log6(`recycle: daemon reported pid ${reportedPid} but pidfile says ${pid}; not killing`);
+      pid = null;
     }
     if (Number.isFinite(pid) && pid !== null && pid > 0 && socketMayExist(this.socketPath)) {
       try {
@@ -2923,6 +2977,11 @@ var EmbedClient = class {
   }
   connectOnce() {
     return new Promise((resolve6, reject) => {
+      if (!socketUsable(this.socketPath, this.socketDir)) {
+        log6(`refusing to connect: ${this.socketDir} is not a private directory owned by this user`);
+        reject(new Error("run dir is not private"));
+        return;
+      }
       const sock = connect2(this.socketPath);
       const to = setTimeout(() => {
         sock.destroy();
@@ -2945,8 +3004,8 @@ var EmbedClient = class {
     }
     let fd;
     try {
-      fd = openSync5(this.pidPath, "wx", 384);
-      writeSync3(fd, String(process.pid));
+      fd = openSync6(this.pidPath, "wx", 384);
+      writeSync4(fd, String(process.pid));
     } catch (e) {
       if (this.isPidFileStale()) {
         try {
@@ -2954,8 +3013,8 @@ var EmbedClient = class {
         } catch {
         }
         try {
-          fd = openSync5(this.pidPath, "wx", 384);
-          writeSync3(fd, String(process.pid));
+          fd = openSync6(this.pidPath, "wx", 384);
+          writeSync4(fd, String(process.pid));
         } catch {
           return;
         }
@@ -2966,7 +3025,7 @@ var EmbedClient = class {
     if (!this.daemonEntry || !existsSync10(this.daemonEntry)) {
       log6(`daemonEntry not configured or missing: ${this.daemonEntry}`);
       try {
-        closeSync5(fd);
+        closeSync6(fd);
         unlinkSync7(this.pidPath);
       } catch {
       }
@@ -2985,12 +3044,12 @@ var EmbedClient = class {
       child.unref();
       log6(`spawned daemon pid=${child.pid}`);
     } finally {
-      closeSync5(fd);
+      closeSync6(fd);
     }
   }
   isPidFileStale() {
     try {
-      const raw = readFileSync13(this.pidPath, "utf-8").trim();
+      const raw = readFileSync14(this.pidPath, "utf-8").trim();
       const pid = Number(raw);
       if (!pid || Number.isNaN(pid))
         return true;
@@ -3088,7 +3147,7 @@ import { join as join24 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync11, mkdirSync as mkdirSync14, readFileSync as readFileSync14, renameSync as renameSync5, writeFileSync as writeFileSync10 } from "node:fs";
+import { existsSync as existsSync11, mkdirSync as mkdirSync14, readFileSync as readFileSync15, renameSync as renameSync6, writeFileSync as writeFileSync11 } from "node:fs";
 import { homedir as homedir15 } from "node:os";
 import { dirname as dirname8, join as join23 } from "node:path";
 var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join23(homedir15(), ".deeplake", "config.json");
@@ -3103,7 +3162,7 @@ function readUserConfig() {
     return _cache;
   }
   try {
-    const raw = readFileSync14(path2, "utf-8");
+    const raw = readFileSync15(path2, "utf-8");
     const parsed = JSON.parse(raw);
     _cache = isPlainObject(parsed) ? parsed : {};
   } catch {
@@ -3119,8 +3178,8 @@ function writeUserConfig(patch) {
   if (!existsSync11(dir))
     mkdirSync14(dir, { recursive: true });
   const tmp = `${path2}.tmp.${process.pid}`;
-  writeFileSync10(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
-  renameSync5(tmp, path2);
+  writeFileSync11(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  renameSync6(tmp, path2);
   _cache = merged;
   return merged;
 }
@@ -3200,14 +3259,14 @@ function embeddingsDisabled() {
 }
 
 // dist/src/utils/plugin-state.js
-import { readFileSync as readFileSync15 } from "node:fs";
+import { readFileSync as readFileSync16 } from "node:fs";
 import { join as join25 } from "node:path";
 import { homedir as homedir17 } from "node:os";
 var PLUGIN_ID = "hivemind@hivemind";
 function isHivemindPluginEnabled() {
   try {
     const settingsPath = join25(homedir17(), ".claude", "settings.json");
-    const settings = JSON.parse(readFileSync15(settingsPath, "utf-8"));
+    const settings = JSON.parse(readFileSync16(settingsPath, "utf-8"));
     const enabledPlugins = settings?.enabledPlugins;
     if (enabledPlugins && typeof enabledPlugins === "object" && PLUGIN_ID in enabledPlugins) {
       return enabledPlugins[PLUGIN_ID] !== false;
@@ -3219,7 +3278,7 @@ function isHivemindPluginEnabled() {
 }
 
 // dist/src/embeddings/self-heal.js
-import { existsSync as existsSync12, lstatSync as lstatSync4, mkdirSync as mkdirSync15, readlinkSync, renameSync as renameSync6, rmdirSync as rmdirSync2, rmSync, symlinkSync, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync4, mkdirSync as mkdirSync15, readlinkSync, renameSync as renameSync7, rmdirSync as rmdirSync2, rmSync, symlinkSync, statSync as statSync4 } from "node:fs";
 import { homedir as homedir18 } from "node:os";
 import { basename as basename3, dirname as dirname9, join as join26, resolve as resolve5 } from "node:path";
 function ensurePluginNodeModulesLink(opts) {
@@ -3288,7 +3347,7 @@ function createSymlinkAtomic(target, link) {
     } catch {
     }
     symlinkSync(target, tmp, process.platform === "win32" ? "junction" : void 0);
-    renameSync6(tmp, link);
+    renameSync7(tmp, link);
     return { kind: "linked", target, link };
   } catch (e) {
     return { kind: "error", detail: e instanceof Error ? e.message : String(e) };

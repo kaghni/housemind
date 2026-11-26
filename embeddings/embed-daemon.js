@@ -2,7 +2,7 @@
 
 // dist/src/embeddings/daemon.js
 import { createServer } from "node:net";
-import { unlinkSync, existsSync as existsSync2, chmodSync as chmodSync2, lstatSync as lstatSync2, openSync, writeSync, closeSync, constants as fsConstants } from "node:fs";
+import { unlinkSync, existsSync as existsSync2, chmodSync, lstatSync as lstatSync2, openSync as openSync2, writeSync as writeSync2, closeSync as closeSync2, constants as fsConstants } from "node:fs";
 
 // dist/src/embeddings/nomic.js
 import { createRequire } from "node:module";
@@ -11,34 +11,86 @@ import { join as join2 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/embeddings/protocol.js
-import { existsSync, lstatSync, mkdirSync, chmodSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 var PROTOCOL_VERSION = 1;
 function defaultSocketDir() {
-  const preferred = join(homedir(), ".hivemind", "run");
-  if (process.platform !== "win32" && typeof process.getuid === "function") {
-    const sock = join(preferred, `hivemind-embed-${process.getuid()}.sock`);
-    if (Buffer.byteLength(sock) > 100)
-      return `/tmp/hivemind-run-${process.getuid()}`;
+  const base = join(homedir(), ".hivemind");
+  const preferred = join(base, "run");
+  if (process.platform === "win32" || typeof process.getuid !== "function")
+    return preferred;
+  if (fitsSocket(preferred))
+    return preferred;
+  const record = join(base, "run-dir");
+  try {
+    const recorded = readFileSync(record, "utf-8").trim();
+    if (recorded && fitsSocket(recorded) && isPrivateRunDir(recorded))
+      return recorded;
+  } catch {
   }
-  return preferred;
+  try {
+    mkdirSync(base, { recursive: true, mode: 448 });
+    const dir = mkdtempSync("/tmp/hm-");
+    const tmp = `${record}.${process.pid}.tmp`;
+    writeFileSync(tmp, dir + "\n", { mode: 384 });
+    renameSync(tmp, record);
+    return dir;
+  } catch {
+    return preferred;
+  }
+}
+function fitsSocket(dir) {
+  return Buffer.byteLength(join(dir, `hivemind-embed-${process.getuid()}.sock`)) <= 100;
+}
+function isPrivateRunDir(dir) {
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory())
+      return false;
+    if (process.platform === "win32")
+      return true;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    return (st.mode & 63) === 0;
+  } catch {
+    return false;
+  }
 }
 function ensurePrivateRunDir(dir) {
   try {
-    mkdirSync(dir, { recursive: true, mode: 448 });
-    const st = lstatSync(dir);
-    if (!st.isDirectory() || st.isSymbolicLink())
-      return false;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      return false;
-    if (process.platform !== "win32" && (st.mode & 63) !== 0)
-      chmodSync(dir, 448);
-    return true;
+    if (!existsSync(dir))
+      mkdirSync(dir, { recursive: true, mode: 448 });
   } catch {
     return false;
+  }
+  return isPrivateRunDir(dir);
+}
+function socketUsable(socketPath, dir) {
+  if (isPipePath(socketPath) && socketPath.endsWith("-unavailable"))
+    return false;
+  return isPrivateRunDir(dir);
+}
+function pipeSecret(dir) {
+  if (!ensurePrivateRunDir(dir))
+    return null;
+  const file = join(dir, "pipe-secret");
+  try {
+    const fd = openSync(file, "wx", 384);
+    try {
+      writeSync(fd, randomBytes(16).toString("hex"));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+  }
+  try {
+    const secret = readFileSync(file, "utf-8").trim();
+    return /^[0-9a-f]{32}$/.test(secret) ? secret : null;
+  } catch {
+    return null;
   }
 }
 var DEFAULT_MODEL_REPO = "nomic-ai/nomic-embed-text-v1.5";
@@ -62,8 +114,8 @@ function isPipePath(p) {
 }
 function socketPathFor(uid, dir = defaultSocketDir()) {
   if (process.platform === "win32") {
-    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+    const secret = pipeSecret(dir) ?? "unavailable";
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${secret}`;
   }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
@@ -220,11 +272,11 @@ function writePidFileNoFollow(pidPath, pid) {
   } catch {
   }
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(pidPath, flags, 384);
+  const fd = openSync2(pidPath, flags, 384);
   try {
-    writeSync(fd, String(pid));
+    writeSync2(fd, String(pid));
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 var EmbedDaemon = class {
@@ -247,8 +299,8 @@ var EmbedDaemon = class {
     this.daemonPath = opts.daemonPath ?? process.argv[1] ?? "";
   }
   async start() {
-    if (!ensurePrivateRunDir(this.socketDir)) {
-      throw new Error(`refusing to use ${this.socketDir}: not a private directory owned by this user`);
+    if (!ensurePrivateRunDir(this.socketDir) || !socketUsable(this.socketPath, this.socketDir)) {
+      throw new Error(`refusing to listen: ${this.socketDir} is not a private directory owned by this user`);
     }
     writePidFileNoFollow(this.pidPath, process.pid);
     if (!isPipePath(this.socketPath) && existsSync2(this.socketPath)) {
@@ -266,7 +318,7 @@ var EmbedDaemon = class {
         process.umask(prevUmask);
         if (!isPipePath(this.socketPath)) {
           try {
-            chmodSync2(this.socketPath, 384);
+            chmodSync(this.socketPath, 384);
           } catch {
           }
         }

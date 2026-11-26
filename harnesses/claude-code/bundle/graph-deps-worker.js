@@ -2,8 +2,8 @@
 
 // dist/src/cli/graph-deps.js
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { randomBytes as randomBytes2 } from "node:crypto";
 import { join as join5 } from "node:path";
 
 // dist/src/cli/util.js
@@ -68,20 +68,20 @@ function warn(msg) {
 }
 
 // dist/src/cli/embeddings.js
-import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync4, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { copyFileSync, chmodSync, existsSync as existsSync4, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync4, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join as join4 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-import { existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync2, chmodSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync2, mkdtempSync, openSync, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir as homedir2, userInfo } from "node:os";
 import { join as join2 } from "node:path";
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 
 // dist/src/user-config.js
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname2, join as join3 } from "node:path";
 
@@ -99,7 +99,7 @@ function isGraphDepsInstalled(sharedNodeModules = SHARED_NODE_MODULES, specs = t
 function treeSitterSpecs(pkgJsonPath = join5(pkgRoot(), "package.json")) {
   let opt = {};
   try {
-    const pkg = JSON.parse(readFileSync4(pkgJsonPath, "utf8"));
+    const pkg = JSON.parse(readFileSync5(pkgJsonPath, "utf8"));
     opt = pkg.optionalDependencies ?? {};
   } catch {
     return [];
@@ -163,7 +163,7 @@ function ensureGraphDeps(deps = {}) {
       runNpm(specs, sharedDir);
       refreshLock(lockDir);
       runHeal(sharedDir);
-      writeFileSync3(marker, wantKey);
+      writeFileSync4(marker, wantKey);
       clearAttempt(attemptFile);
     } finally {
       releaseLock(lockDir, token);
@@ -175,13 +175,13 @@ function ensureGraphDeps(deps = {}) {
 }
 function readMarker(marker) {
   try {
-    return existsSync5(marker) ? readFileSync4(marker, "utf8") : "";
+    return existsSync5(marker) ? readFileSync5(marker, "utf8") : "";
   } catch {
     return "";
   }
 }
 function lockToken() {
-  return `${process.pid}.${randomBytes(8).toString("hex")}`;
+  return `${process.pid}.${randomBytes2(8).toString("hex")}`;
 }
 function ownerFile(lockDir) {
   return join5(lockDir, "owner");
@@ -189,7 +189,7 @@ function ownerFile(lockDir) {
 function acquireLock(lockDir, token) {
   const claim = () => {
     mkdirSync4(lockDir);
-    writeFileSync3(ownerFile(lockDir), token);
+    writeFileSync4(ownerFile(lockDir), token);
     return true;
   };
   try {
@@ -219,7 +219,7 @@ function refreshLock(lockDir) {
 }
 function releaseLock(lockDir, token) {
   try {
-    const owner = existsSync5(ownerFile(lockDir)) ? readFileSync4(ownerFile(lockDir), "utf8") : "";
+    const owner = existsSync5(ownerFile(lockDir)) ? readFileSync5(ownerFile(lockDir), "utf8") : "";
     if (owner !== token)
       return;
     rmSync2(lockDir, { recursive: true, force: true });
@@ -230,7 +230,7 @@ function recentlyFailed(attemptFile) {
   try {
     if (!existsSync5(attemptFile))
       return false;
-    const { lastAttemptAt } = JSON.parse(readFileSync4(attemptFile, "utf8"));
+    const { lastAttemptAt } = JSON.parse(readFileSync5(attemptFile, "utf8"));
     if (typeof lastAttemptAt !== "number")
       return false;
     return Date.now() - lastAttemptAt < ATTEMPT_BACKOFF_MS;
@@ -242,12 +242,12 @@ function recordFailure(attemptFile) {
   try {
     let failures = 0;
     try {
-      const prev = JSON.parse(readFileSync4(attemptFile, "utf8"));
+      const prev = JSON.parse(readFileSync5(attemptFile, "utf8"));
       if (typeof prev.failures === "number")
         failures = prev.failures;
     } catch {
     }
-    writeFileSync3(attemptFile, JSON.stringify({ lastAttemptAt: Date.now(), failures: failures + 1 }));
+    writeFileSync4(attemptFile, JSON.stringify({ lastAttemptAt: Date.now(), failures: failures + 1 }));
   } catch {
   }
 }
