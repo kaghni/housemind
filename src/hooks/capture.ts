@@ -41,6 +41,12 @@ import { getInstalledVersion } from "../utils/version-check.js";
 import { entrypointPassesOnlyCliGate } from "./shared/capture-gate.js";
 const log = (msg: string) => _log("capture", msg);
 
+// Embed at most this much of a transcript line. A very large tool result takes
+// the daemon longer than the hook's timeout to embed, so the hook was killed
+// and the row was never written. The full line is still stored; only the
+// vector is computed from its head.
+const EMBED_MAX_CHARS = 4000;
+
 function resolveEmbedDaemonPath(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "embeddings", "embed-daemon.js");
 }
@@ -189,7 +195,7 @@ async function main(): Promise<void> {
   // the column stays NULL, schema-compatible with future re-enabling.
   const embedding = embeddingsDisabled()
     ? null
-    : await new EmbedClient({ daemonEntry: resolveEmbedDaemonPath() }).embed(line, "document");
+    : await new EmbedClient({ daemonEntry: resolveEmbedDaemonPath() }).embed(line.slice(0, EMBED_MAX_CHARS), "document");
   const embeddingSql = embeddingSqlLiteral(embedding);
 
   const insertSql = buildDirectSessionInsertSql(sessionsTable, {

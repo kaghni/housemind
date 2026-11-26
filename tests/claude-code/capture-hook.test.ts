@@ -33,6 +33,7 @@ const queryMock = vi.fn();
 const ensureSessionsTableMock = vi.fn();
 const apiCtorMock = vi.fn();
 const appendSessionEventMock = vi.fn();
+const embedMock = vi.fn();
 
 vi.mock("../../src/utils/stdin.js", () => ({ readStdin: (...a: any[]) => stdinMock(...a) }));
 vi.mock("../../src/config.js", () => ({ loadConfig: (...a: any[]) => loadConfigMock(...a) }));
@@ -62,7 +63,7 @@ vi.mock("../../src/deeplake-api.js", () => ({
 }));
 vi.mock("../../src/embeddings/client.js", () => ({
   EmbedClient: class {
-    embed(_text: string, _kind?: string) { return Promise.resolve(null); }
+    embed(text: string, kind?: string) { embedMock(text, kind); return Promise.resolve(null); }
     warmup() { return Promise.resolve(false); }
   },
 }));
@@ -112,6 +113,7 @@ beforeEach(() => {
   ensureSessionsTableMock.mockReset().mockResolvedValue(undefined);
   apiCtorMock.mockReset();
   appendSessionEventMock.mockReset();
+  embedMock.mockReset();
 });
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -128,6 +130,32 @@ describe("capture hook — guard", () => {
     await runHook();
     expect(debugLogMock).toHaveBeenCalledWith("no config");
     expect(queryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("capture hook — embed length cap", () => {
+  it("embeds only the first 4000 chars of a long line but stores all of it", async () => {
+    const prompt = "word ".repeat(3000); // 15,000 chars
+    stdinMock.mockResolvedValue({
+      session_id: "sid-1", cwd: "/workspaces/proj",
+      hook_event_name: "UserPromptSubmit", prompt,
+    });
+    await runHook();
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    const [embedded, kind] = embedMock.mock.calls[0];
+    expect(kind).toBe("document");
+    expect(embedded.length).toBe(4000);
+    const inserts = queryMock.mock.calls.map(c => c[0] as string).filter(q => /INSERT/i.test(q));
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toContain(prompt.trim());
+  });
+
+  it("embeds a short line unchanged", async () => {
+    await runHook();
+    expect(embedMock).toHaveBeenCalledTimes(1);
+    const [embedded] = embedMock.mock.calls[0];
+    expect(embedded.length).toBeLessThan(4000);
+    expect(embedded).toContain("hello");
   });
 });
 

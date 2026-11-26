@@ -25,6 +25,14 @@ vi.mock("../../src/embeddings/nomic.js", () => {
       if ((globalThis as any).__embedMode === "throw") {
         throw new Error("forced embed failure");
       }
+      if ((globalThis as any).__embedMode === "record") {
+        const g = globalThis as any;
+        g.__inFlight = (g.__inFlight ?? 0) + 1;
+        g.__maxInFlight = Math.max(g.__maxInFlight ?? 0, g.__inFlight);
+        await new Promise((r) => setTimeout(r, 40));
+        g.__order = [...(g.__order ?? []), _text];
+        g.__inFlight -= 1;
+      }
       return [0.1, 0.2, 0.3];
     }
     async embedBatch(texts: string[], _kind?: string) {
@@ -99,6 +107,35 @@ describe.skipIf(process.platform === "win32")("EmbedDaemon", () => {
     const resp = await sendLine(sock, { op: "embed", id: "e1", kind: "document", text: "hello" });
     expect(resp.id).toBe("e1");
     expect(resp.embedding).toEqual([0.1, 0.2, 0.3]);
+
+    exitSpy.mockRestore();
+  });
+
+  it("embeds one request at a time and lets a query jump queued documents", async () => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    const g = globalThis as any;
+    g.__embedMode = "record";
+    g.__inFlight = 0;
+    g.__maxInFlight = 0;
+    g.__order = [];
+    daemon = new EmbedDaemon({ socketDir: dir, idleTimeoutMs: 60_000 });
+    await daemon.start();
+
+    const uid = String(process.getuid?.() ?? "test");
+    const sock = join(dir, `hivemind-embed-${uid}.sock`);
+    const send = (id: string, kind: string) => sendLine(sock, { op: "embed", id, kind, text: id });
+    // d1 starts at once; d2 and d3 queue behind it; q arrives last but must
+    // run before the queued documents.
+    const first = send("d1", "document");
+    await new Promise((r) => setTimeout(r, 10));
+    const rest = [send("d2", "document"), send("d3", "document")];
+    await new Promise((r) => setTimeout(r, 10));
+    const query = send("q", "query");
+    const resps = await Promise.all([first, ...rest, query]);
+
+    expect(resps.map((r) => r.embedding)).toEqual(Array(4).fill([0.1, 0.2, 0.3]));
+    expect(g.__maxInFlight).toBe(1);
+    expect(g.__order).toEqual(["d1", "q", "d2", "d3"]);
 
     exitSpy.mockRestore();
   });

@@ -264,6 +264,34 @@ var EmbedDaemon = class {
       sock.write(JSON.stringify(resp) + "\n");
     }
   }
+  // One embed at a time; queries jump queued documents so recall never waits
+  // behind a backlog of capture embeds (recall's hook timeout is 2 s).
+  embedQueue = [];
+  embedBusy = false;
+  scheduleEmbed(text, kind) {
+    return new Promise((resolve, reject) => {
+      const job = { text, kind, resolve, reject };
+      if (kind === "query")
+        this.embedQueue.unshift(job);
+      else
+        this.embedQueue.push(job);
+      void this.drainEmbeds();
+    });
+  }
+  async drainEmbeds() {
+    if (this.embedBusy)
+      return;
+    this.embedBusy = true;
+    while (this.embedQueue.length > 0) {
+      const job = this.embedQueue.shift();
+      try {
+        job.resolve(await this.embedder.embed(job.text, job.kind));
+      } catch (e) {
+        job.reject(e);
+      }
+    }
+    this.embedBusy = false;
+  }
   async dispatch(req) {
     if (req.op === "hello") {
       const h = req;
@@ -280,7 +308,7 @@ var EmbedDaemon = class {
     }
     if (req.op === "embed") {
       const e = req;
-      const vec = await this.embedder.embed(e.text, e.kind);
+      const vec = await this.scheduleEmbed(e.text, e.kind);
       return { id: e.id, embedding: vec };
     }
     return { id: req.id, error: "unknown op" };

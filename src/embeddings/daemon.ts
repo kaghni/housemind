@@ -14,6 +14,7 @@ import {
   socketPathFor,
   type DaemonRequest,
   type DaemonResponse,
+  type EmbedKind,
   type EmbedRequest,
   type HelloRequest,
   type PingRequest,
@@ -146,6 +147,39 @@ export class EmbedDaemon {
     }
   }
 
+  // One embed at a time; queries jump queued documents so recall never waits
+  // behind a backlog of capture embeds (recall's hook timeout is 2 s).
+  private embedQueue: Array<{
+    text: string;
+    kind: EmbedKind;
+    resolve: (v: number[]) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+  private embedBusy = false;
+
+  private scheduleEmbed(text: string, kind: EmbedKind): Promise<number[]> {
+    return new Promise((resolve, reject) => {
+      const job = { text, kind, resolve, reject };
+      if (kind === "query") this.embedQueue.unshift(job);
+      else this.embedQueue.push(job);
+      void this.drainEmbeds();
+    });
+  }
+
+  private async drainEmbeds(): Promise<void> {
+    if (this.embedBusy) return;
+    this.embedBusy = true;
+    while (this.embedQueue.length > 0) {
+      const job = this.embedQueue.shift()!;
+      try {
+        job.resolve(await this.embedder.embed(job.text, job.kind));
+      } catch (e) {
+        job.reject(e);
+      }
+    }
+    this.embedBusy = false;
+  }
+
   private async dispatch(req: DaemonRequest): Promise<DaemonResponse> {
     if (req.op === "hello") {
       const h = req as HelloRequest;
@@ -162,7 +196,7 @@ export class EmbedDaemon {
     }
     if (req.op === "embed") {
       const e = req as EmbedRequest;
-      const vec = await this.embedder.embed(e.text, e.kind);
+      const vec = await this.scheduleEmbed(e.text, e.kind);
       return { id: e.id, embedding: vec };
     }
     return { id: (req as { id: string }).id, error: "unknown op" };
