@@ -18,7 +18,6 @@
 //   5. recall.js, given a related prompt, injects that summary as context.
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
@@ -73,12 +72,15 @@ function hook(name, input, extraEnv = {}) {
   return r;
 }
 
-// Same rules as src/embeddings/protocol.ts defaultSocketDir()/socketPathFor().
+// Same rules as src/embeddings/protocol.ts defaultSocketDir()/socketPathFor():
+// ~/.hivemind/run, or (home too long for a Unix socket) the mkdtemp dir the
+// plugin recorded in ~/.hivemind/run-dir; on Windows a named pipe carrying the
+// random secret the plugin keeps in <run dir>/pipe-secret.
 function runDir() {
   const preferred = join(homedir(), ".hivemind", "run");
   if (process.platform !== "win32"
     && Buffer.byteLength(join(preferred, `hivemind-embed-${process.getuid()}.sock`)) > 100) {
-    return `/tmp/hivemind-run-${process.getuid()}`;
+    try { return readFileSync(join(homedir(), ".hivemind", "run-dir"), "utf-8").trim(); } catch { return preferred; }
   }
   return preferred;
 }
@@ -87,8 +89,9 @@ function daemonSocket() {
   const dir = runDir();
   if (process.platform === "win32") {
     const id = (userInfo().username || "").replace(/[^A-Za-z0-9_.-]/g, "_") || "default";
-    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\hivemind-embed-${id}-${tag}`;
+    let secret = "unavailable";
+    try { secret = readFileSync(join(dir, "pipe-secret"), "utf-8").trim(); } catch { /* not created yet */ }
+    return `\\\\.\\pipe\\hivemind-embed-${id}-${secret}`;
   }
   return `${dir}/hivemind-embed-${process.getuid()}.sock`;
 }
@@ -132,11 +135,12 @@ if (Number(captured[0].n) < 1) fail("capture stored no row");
 step(`capture stored ${captured[0].n} row(s)`);
 
 // 3: capture spawned the daemon; the first model load downloads it.
-const sock = daemonSocket();
+let sock = daemonSocket();
 let vec = null;
 const deadline = Date.now() + 300_000;
 const summary = `# Session ${session}\n\n## What Happened\nThe team chose PostgreSQL over Redis as the cache backend for the demo project, because PostgreSQL already runs there. ${marker}\n`;
 while (Date.now() < deadline) {
+  sock = daemonSocket();
   try {
     const r = await ask(sock, { op: "embed", id: "1", kind: "document", text: summary }, 60_000);
     if (r.embedding?.length) { vec = r.embedding; break; }

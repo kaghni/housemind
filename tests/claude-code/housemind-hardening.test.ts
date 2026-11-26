@@ -7,7 +7,10 @@ vi.mock("../../src/embeddings/nomic.js", () => ({
   NomicEmbedder: class { repo = "m"; dims = 3; async load() {} async embed() { return [0]; } },
 }));
 
-import { defaultSocketDir, embedUserId, ensurePrivateRunDir, isPipePath, pidPathFor, socketMayExist, socketPathFor } from "../../src/embeddings/protocol.js";
+import { defaultSocketDir, embedUserId, ensurePrivateRunDir, isPipePath, isPrivateRunDir, pidPathFor, pipeSecret, socketMayExist, socketPathFor, socketUsable } from "../../src/embeddings/protocol.js";
+import { EmbedClient } from "../../src/embeddings/client.js";
+import { createServer } from "node:net";
+import { spawn } from "node:child_process";
 import { sameLinkTarget } from "../../src/embeddings/self-heal.js";
 import { writePidFileNoFollow } from "../../src/embeddings/daemon.js";
 import { buildClaudeInvocation, permissionRulePath, scopedClaudeFlags } from "../../src/hooks/wiki-worker-spawn.js";
@@ -28,37 +31,52 @@ describe("embed daemon run dir", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("falls back to a per-user /tmp dir when the home path is too long for a socket", () => {
+  it.skipIf(process.platform === "win32")("uses an unguessable mkdtemp dir, recorded in ~/.hivemind, when the home path is too long", () => {
+    root = mkdtempSync(join(tmpdir(), "hm-run-"));
+    const longHome = join(root, "h".repeat(80));
+    mkdirSync(longHome, { recursive: true });
     const saved = process.env.HOME;
-    process.env.HOME = "/Users/" + "x".repeat(90);
+    process.env.HOME = longHome;
     try {
-      expect(defaultSocketDir()).toBe(`/tmp/hivemind-run-${process.getuid!()}`);
+      const dir = defaultSocketDir();
+      expect(dir).toMatch(/^\/tmp\/hm-[A-Za-z0-9]{6}$/);
+      expect(isPrivateRunDir(dir)).toBe(true);
+      expect(readFileSync(join(longHome, ".hivemind", "run-dir"), "utf-8").trim()).toBe(dir);
+      expect(defaultSocketDir()).toBe(dir); // the daemon and clients agree
+      // A recorded dir that is no longer private is abandoned, not reused.
+      chmodSync(dir, 0o755);
+      const next = defaultSocketDir();
+      expect(next).not.toBe(dir);
+      expect(isPrivateRunDir(next)).toBe(true);
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(next, { recursive: true, force: true });
     } finally {
       process.env.HOME = saved;
     }
-    expect(Buffer.byteLength(socketPathFor(process.getuid!()))).toBeLessThanOrEqual(104);
   });
 
-  it.skipIf(process.platform === "win32")("creates the dir 0700 and tightens a loose one", () => {
+  it.skipIf(process.platform === "win32")("creates the dir 0700 and refuses an existing loose one", () => {
     root = mkdtempSync(join(tmpdir(), "hm-run-"));
     const fresh = join(root, "a", "run");
     expect(ensurePrivateRunDir(fresh)).toBe(true);
     expect(statSync(fresh).mode & 0o777).toBe(0o700);
 
     const loose = join(root, "loose");
-    mkdirSync(loose, { mode: 0o777 });
-    chmodSync(loose, 0o777);
-    expect(ensurePrivateRunDir(loose)).toBe(true);
-    expect(statSync(loose).mode & 0o777).toBe(0o700);
+    mkdirSync(loose);
+    chmodSync(loose, 0o755);
+    expect(ensurePrivateRunDir(loose)).toBe(false);
+    expect(statSync(loose).mode & 0o777).toBe(0o755); // not silently "fixed"
   });
 
   it.skipIf(process.platform === "win32")("refuses a run dir that is a symlink", () => {
     root = mkdtempSync(join(tmpdir(), "hm-run-"));
     const real = join(root, "elsewhere");
-    mkdirSync(real);
+    mkdirSync(real, { mode: 0o700 }); // private itself: only the link is wrong
+    expect(isPrivateRunDir(real)).toBe(true);
     const link = join(root, "run");
     symlinkSync(real, link);
     expect(ensurePrivateRunDir(link)).toBe(false);
+    expect(isPrivateRunDir(link)).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")("writes the pidfile without following a planted symlink", () => {
@@ -141,16 +159,25 @@ describe("Windows embed daemon transport", () => {
     (process as any).getuid = undefined;
   }
 
-  it("uses a named pipe per user and per run dir", () => {
-    asWindows();
-    const a = socketPathFor("jane", "C:\\Users\\jane\\.hivemind\\run");
-    const b = socketPathFor("jane", "C:\\Temp\\test-dir");
-    expect(a).toMatch(/^\\\\\.\\pipe\\hivemind-embed-jane-[0-9a-f]{12}$/);
-    expect(b).not.toBe(a);
-    expect(socketPathFor("jane", "C:\\Users\\jane\\.hivemind\\run")).toBe(a);
-    expect(isPipePath(a)).toBe(true);
-    // A pipe is not a file: existence is left to the connect attempt.
-    expect(socketMayExist(a)).toBe(true);
+  it("uses a named pipe carrying a random per-user secret", () => {
+    const root = mkdtempSync(join(tmpdir(), "hm-pipe-"));
+    try {
+      const d1 = join(root, "run1"), d2 = join(root, "run2");
+      asWindows();
+      const a = socketPathFor("jane", d1);
+      expect(a).toMatch(/^\\\\\.\\pipe\\hivemind-embed-jane-[0-9a-f]{32}$/);
+      expect(socketPathFor("jane", d1)).toBe(a); // created once, then reused
+      expect(socketPathFor("jane", d2)).not.toBe(a);
+      expect(a.endsWith(readFileSync(join(d1, "pipe-secret"), "utf-8"))).toBe(true);
+      expect(isPipePath(a)).toBe(true);
+      expect(socketMayExist(a)).toBe(true);
+      expect(socketUsable(a, d1)).toBe(true);
+      // No secret (run dir unusable) means no pipe, never a guessable name.
+      expect(socketUsable("\\\\.\\pipe\\hivemind-embed-jane-unavailable", d1)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", saved);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("names the user without getuid or process.env", () => {
@@ -174,5 +201,66 @@ describe("Windows embed daemon transport", () => {
   it("does not loosen POSIX link comparison", () => {
     expect(sameLinkTarget("/a/b/", "/a/b")).toBe(false);
     expect(sameLinkTarget("/a/b", "/a/b")).toBe(true);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("embed client refuses a squatted run dir", () => {
+  it("does not connect through a dir that is not private", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hm-sq-"));
+    const dir = join(root, "run");
+    mkdirSync(dir);
+    chmodSync(dir, 0o755); // as another user's pre-created dir would look to us
+    let connections = 0;
+    const open = new Set<import("node:net").Socket>();
+    const server = createServer((s) => { connections++; open.add(s); s.destroy(); });
+    const sock = socketPathFor(process.getuid!(), dir);
+    await new Promise<void>((r) => server.listen(sock, () => r()));
+    try {
+      const v = await new EmbedClient({ socketDir: dir, autoSpawn: false, timeoutMs: 300 }).embed("x", "query");
+      expect(v).toBeNull();
+      expect(connections).toBe(0);
+      // The same socket in a private dir is used: the guard, not the socket, refused.
+      chmodSync(dir, 0o700);
+      await new EmbedClient({ socketDir: dir, autoSpawn: false, timeoutMs: 300 }).embed("x", "query");
+      expect(connections).toBe(1);
+    } finally {
+      for (const c of open) c.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never kills a PID that the daemon reports but our pidfile does not hold", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hm-pid-"));
+    const dir = join(root, "run");
+    mkdirSync(dir, { mode: 0o700 });
+    const victim = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { stdio: "ignore" });
+    const uid = process.getuid!();
+    writeFileSync(pidPathFor(uid, dir), "999999"); // our pidfile: some other (dead) pid
+    const sock = socketPathFor(uid, dir);
+    // A "daemon" whose bundle path is gone, which makes the client recycle it,
+    // and which reports the victim's PID as its own.
+    const open = new Set<import("node:net").Socket>();
+    const server = createServer((s) => {
+      open.add(s);
+      s.setEncoding("utf-8");
+      s.on("data", (d: string) => {
+        const req = JSON.parse(d.split("\n")[0]);
+        s.write(JSON.stringify({ id: req.id, daemonPath: "/gone/embed-daemon.js", pid: victim.pid, protocolVersion: 1 }) + "\n");
+      });
+    });
+    await new Promise<void>((r) => server.listen(sock, () => r()));
+    try {
+      await new EmbedClient({ socketDir: dir, autoSpawn: false, timeoutMs: 500, daemonEntry: process.execPath })
+        .embed("x", "query");
+      await new Promise((r) => setTimeout(r, 200));
+      expect(victim.exitCode).toBeNull();
+      expect(victim.signalCode).toBeNull();
+    } finally {
+      victim.kill();
+      for (const c of open) c.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

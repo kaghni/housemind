@@ -15,6 +15,7 @@ import {
   isPipePath,
   probeSocket,
   socketMayExist,
+  socketUsable,
   pidPathFor,
   socketPathFor,
   type DaemonResponse,
@@ -283,11 +284,16 @@ export class EmbedClient {
    * CLI — same failure mode, rarer trigger.
    */
   private recycleDaemon(reportedPid: number | null): void {
-    let pid: number | null = reportedPid;
-    if (pid === null) {
-      try {
-        pid = Number.parseInt(readFileSync(this.pidPath, "utf-8").trim(), 10);
-      } catch { /* no pidfile */ }
+    // Housemind: only ever kill the PID in our own pidfile (in the private run
+    // dir), and only when the daemon on our socket reported that same PID. A
+    // PID a server merely reports is never trusted on its own.
+    let pid: number | null = null;
+    try {
+      pid = Number.parseInt(readFileSync(this.pidPath, "utf-8").trim(), 10);
+    } catch { /* no pidfile */ }
+    if (reportedPid != null && pid !== reportedPid) {
+      log(`recycle: daemon reported pid ${reportedPid} but pidfile says ${pid}; not killing`);
+      pid = null;
     }
     if (Number.isFinite(pid) && pid !== null && pid > 0 && socketMayExist(this.socketPath)) {
       try { process.kill(pid, "SIGTERM"); } catch { /* already dead */ }
@@ -324,6 +330,11 @@ export class EmbedClient {
 
   private connectOnce(): Promise<Socket> {
     return new Promise((resolve, reject) => {
+      if (!socketUsable(this.socketPath, this.socketDir)) {
+        log(`refusing to connect: ${this.socketDir} is not a private directory owned by this user`);
+        reject(new Error("run dir is not private"));
+        return;
+      }
       const sock = connect(this.socketPath);
       const to = setTimeout(() => {
         sock.destroy();

@@ -53,7 +53,7 @@ var init_index_marker_store = __esm({
 });
 
 // dist/src/hooks/pre-tool-use.js
-import { mkdirSync as mkdirSync15, writeFileSync as writeFileSync12 } from "node:fs";
+import { mkdirSync as mkdirSync15, writeFileSync as writeFileSync13 } from "node:fs";
 
 // dist/src/utils/repo-identity.js
 import { execSync } from "node:child_process";
@@ -2026,38 +2026,90 @@ function capOutputForClaude(output, options = {}) {
 // dist/src/embeddings/client.js
 import { connect as connect2 } from "node:net";
 import { spawn as spawn2 } from "node:child_process";
-import { openSync as openSync2, closeSync as closeSync2, writeSync, unlinkSync as unlinkSync4, existsSync as existsSync6, readFileSync as readFileSync7 } from "node:fs";
+import { openSync as openSync3, closeSync as closeSync3, writeSync as writeSync2, unlinkSync as unlinkSync4, existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { join as join11 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-import { existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync6, chmodSync } from "node:fs";
-import { createHash as createHash2 } from "node:crypto";
+import { closeSync as closeSync2, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync6, mkdtempSync, openSync as openSync2, readFileSync as readFileSync7, renameSync as renameSync4, writeFileSync as writeFileSync5, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
 import { homedir as homedir6, userInfo as userInfo2 } from "node:os";
 import { join as join10 } from "node:path";
 function defaultSocketDir() {
-  const preferred = join10(homedir6(), ".hivemind", "run");
-  if (process.platform !== "win32" && typeof process.getuid === "function") {
-    const sock = join10(preferred, `hivemind-embed-${process.getuid()}.sock`);
-    if (Buffer.byteLength(sock) > 100)
-      return `/tmp/hivemind-run-${process.getuid()}`;
+  const base = join10(homedir6(), ".hivemind");
+  const preferred = join10(base, "run");
+  if (process.platform === "win32" || typeof process.getuid !== "function")
+    return preferred;
+  if (fitsSocket(preferred))
+    return preferred;
+  const record = join10(base, "run-dir");
+  try {
+    const recorded = readFileSync7(record, "utf-8").trim();
+    if (recorded && fitsSocket(recorded) && isPrivateRunDir(recorded))
+      return recorded;
+  } catch {
   }
-  return preferred;
+  try {
+    mkdirSync6(base, { recursive: true, mode: 448 });
+    const dir = mkdtempSync("/tmp/hm-");
+    const tmp = `${record}.${process.pid}.tmp`;
+    writeFileSync5(tmp, dir + "\n", { mode: 384 });
+    renameSync4(tmp, record);
+    return dir;
+  } catch {
+    return preferred;
+  }
+}
+function fitsSocket(dir) {
+  return Buffer.byteLength(join10(dir, `hivemind-embed-${process.getuid()}.sock`)) <= 100;
+}
+function isPrivateRunDir(dir) {
+  try {
+    const st = lstatSync2(dir);
+    if (st.isSymbolicLink() || !st.isDirectory())
+      return false;
+    if (process.platform === "win32")
+      return true;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    return (st.mode & 63) === 0;
+  } catch {
+    return false;
+  }
 }
 function ensurePrivateRunDir(dir) {
   try {
-    mkdirSync6(dir, { recursive: true, mode: 448 });
-    const st = lstatSync2(dir);
-    if (!st.isDirectory() || st.isSymbolicLink())
-      return false;
-    if (typeof process.getuid === "function" && st.uid !== process.getuid())
-      return false;
-    if (process.platform !== "win32" && (st.mode & 63) !== 0)
-      chmodSync(dir, 448);
-    return true;
+    if (!existsSync5(dir))
+      mkdirSync6(dir, { recursive: true, mode: 448 });
   } catch {
     return false;
+  }
+  return isPrivateRunDir(dir);
+}
+function socketUsable(socketPath, dir) {
+  if (isPipePath(socketPath) && socketPath.endsWith("-unavailable"))
+    return false;
+  return isPrivateRunDir(dir);
+}
+function pipeSecret(dir) {
+  if (!ensurePrivateRunDir(dir))
+    return null;
+  const file = join10(dir, "pipe-secret");
+  try {
+    const fd = openSync2(file, "wx", 384);
+    try {
+      writeSync(fd, randomBytes(16).toString("hex"));
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {
+  }
+  try {
+    const secret = readFileSync7(file, "utf-8").trim();
+    return /^[0-9a-f]{32}$/.test(secret) ? secret : null;
+  } catch {
+    return null;
   }
 }
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
@@ -2077,8 +2129,8 @@ function isPipePath(p) {
 }
 function socketPathFor(uid, dir = defaultSocketDir()) {
   if (process.platform === "win32") {
-    const tag = createHash2("sha256").update(dir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+    const secret = pipeSecret(dir) ?? "unavailable";
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${secret}`;
   }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
@@ -2289,12 +2341,14 @@ var EmbedClient = class {
    * CLI — same failure mode, rarer trigger.
    */
   recycleDaemon(reportedPid) {
-    let pid = reportedPid;
-    if (pid === null) {
-      try {
-        pid = Number.parseInt(readFileSync7(this.pidPath, "utf-8").trim(), 10);
-      } catch {
-      }
+    let pid = null;
+    try {
+      pid = Number.parseInt(readFileSync8(this.pidPath, "utf-8").trim(), 10);
+    } catch {
+    }
+    if (reportedPid != null && pid !== reportedPid) {
+      log4(`recycle: daemon reported pid ${reportedPid} but pidfile says ${pid}; not killing`);
+      pid = null;
     }
     if (Number.isFinite(pid) && pid !== null && pid > 0 && socketMayExist(this.socketPath)) {
       try {
@@ -2339,6 +2393,11 @@ var EmbedClient = class {
   }
   connectOnce() {
     return new Promise((resolve6, reject) => {
+      if (!socketUsable(this.socketPath, this.socketDir)) {
+        log4(`refusing to connect: ${this.socketDir} is not a private directory owned by this user`);
+        reject(new Error("run dir is not private"));
+        return;
+      }
       const sock = connect2(this.socketPath);
       const to = setTimeout(() => {
         sock.destroy();
@@ -2361,8 +2420,8 @@ var EmbedClient = class {
     }
     let fd;
     try {
-      fd = openSync2(this.pidPath, "wx", 384);
-      writeSync(fd, String(process.pid));
+      fd = openSync3(this.pidPath, "wx", 384);
+      writeSync2(fd, String(process.pid));
     } catch (e) {
       if (this.isPidFileStale()) {
         try {
@@ -2370,8 +2429,8 @@ var EmbedClient = class {
         } catch {
         }
         try {
-          fd = openSync2(this.pidPath, "wx", 384);
-          writeSync(fd, String(process.pid));
+          fd = openSync3(this.pidPath, "wx", 384);
+          writeSync2(fd, String(process.pid));
         } catch {
           return;
         }
@@ -2382,7 +2441,7 @@ var EmbedClient = class {
     if (!this.daemonEntry || !existsSync6(this.daemonEntry)) {
       log4(`daemonEntry not configured or missing: ${this.daemonEntry}`);
       try {
-        closeSync2(fd);
+        closeSync3(fd);
         unlinkSync4(this.pidPath);
       } catch {
       }
@@ -2401,12 +2460,12 @@ var EmbedClient = class {
       child.unref();
       log4(`spawned daemon pid=${child.pid}`);
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
   }
   isPidFileStale() {
     try {
-      const raw = readFileSync7(this.pidPath, "utf-8").trim();
+      const raw = readFileSync8(this.pidPath, "utf-8").trim();
       const pid = Number(raw);
       if (!pid || Number.isNaN(pid))
         return true;
@@ -2484,7 +2543,7 @@ import { join as join13 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync7, mkdirSync as mkdirSync7, readFileSync as readFileSync8, renameSync as renameSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync7, readFileSync as readFileSync9, renameSync as renameSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname5, join as join12 } from "node:path";
 var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join12(homedir8(), ".deeplake", "config.json");
@@ -2499,7 +2558,7 @@ function readUserConfig() {
     return _cache;
   }
   try {
-    const raw = readFileSync8(path2, "utf-8");
+    const raw = readFileSync9(path2, "utf-8");
     const parsed = JSON.parse(raw);
     _cache = isPlainObject(parsed) ? parsed : {};
   } catch {
@@ -2515,8 +2574,8 @@ function writeUserConfig(patch) {
   if (!existsSync7(dir))
     mkdirSync7(dir, { recursive: true });
   const tmp = `${path2}.tmp.${process.pid}`;
-  writeFileSync5(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
-  renameSync4(tmp, path2);
+  writeFileSync6(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  renameSync5(tmp, path2);
   _cache = merged;
   return merged;
 }
@@ -2954,12 +3013,12 @@ async function handleGrepDirect(api, table, sessionsTable, params) {
 }
 
 // dist/src/graph/vfs-handler.js
-import { existsSync as existsSync10, mkdirSync as mkdirSync11, readFileSync as readFileSync11, renameSync as renameSync7, writeFileSync as writeFileSync8 } from "node:fs";
-import { createHash as createHash4 } from "node:crypto";
+import { existsSync as existsSync10, mkdirSync as mkdirSync11, readFileSync as readFileSync12, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
 import { join as join18, dirname as dirname10 } from "node:path";
 
 // dist/src/graph/last-build.js
-import { existsSync as existsSync8, mkdirSync as mkdirSync8, readFileSync as readFileSync9, renameSync as renameSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync8, readFileSync as readFileSync10, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
 import { dirname as dirname7, join as join15 } from "node:path";
 function lastBuildPath(baseDir, worktreeId) {
   if (worktreeId !== void 0) {
@@ -2979,7 +3038,7 @@ function readLastBuild(baseDir, worktreeId) {
   }
   let raw;
   try {
-    raw = readFileSync9(path2, "utf8");
+    raw = readFileSync10(path2, "utf8");
   } catch {
     return null;
   }
@@ -3009,13 +3068,13 @@ function readLastBuild(baseDir, worktreeId) {
 }
 
 // dist/src/graph/snapshot.js
-import { createHash as createHash3 } from "node:crypto";
-import { mkdirSync as mkdirSync10, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { createHash as createHash2 } from "node:crypto";
+import { mkdirSync as mkdirSync10, renameSync as renameSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 import { dirname as dirname9, join as join17 } from "node:path";
 
 // dist/src/graph/history.js
-import { appendFileSync as appendFileSync2, existsSync as existsSync9, mkdirSync as mkdirSync9, readFileSync as readFileSync10 } from "node:fs";
+import { appendFileSync as appendFileSync2, existsSync as existsSync9, mkdirSync as mkdirSync9, readFileSync as readFileSync11 } from "node:fs";
 import { dirname as dirname8, join as join16 } from "node:path";
 
 // dist/src/graph/resolve/cross-file.js
@@ -3551,7 +3610,7 @@ function renderImpact(snap, pattern) {
 
 // dist/src/graph/vfs-handler.js
 function workTreeIdFor(cwd) {
-  return createHash4("sha256").update(cwd).digest("hex").slice(0, 16);
+  return createHash3("sha256").update(cwd).digest("hex").slice(0, 16);
 }
 function handleGraphVfs(subpath, cwd) {
   const path2 = subpath.replace(/^\/+/, "");
@@ -3654,7 +3713,7 @@ function loadSnapshotOrError(cwd, fn) {
   }
   let snap;
   try {
-    snap = JSON.parse(readFileSync11(snapPath, "utf8"));
+    snap = JSON.parse(readFileSync12(snapPath, "utf8"));
   } catch (e) {
     return { kind: "no-graph", message: `Failed to parse snapshot: ${e instanceof Error ? e.message : String(e)}` };
   }
@@ -4030,8 +4089,8 @@ function saveHandles(baseDir, worktreeId, ids, pattern) {
   try {
     mkdirSync11(dirname10(path2), { recursive: true });
     const tmp = `${path2}.tmp.${process.pid}.${Date.now()}`;
-    writeFileSync8(tmp, JSON.stringify(payload));
-    renameSync7(tmp, path2);
+    writeFileSync9(tmp, JSON.stringify(payload));
+    renameSync8(tmp, path2);
   } catch {
   }
 }
@@ -4040,7 +4099,7 @@ function loadHandles(baseDir, worktreeId) {
   if (!existsSync10(path2))
     return null;
   try {
-    const parsed = JSON.parse(readFileSync11(path2, "utf8"));
+    const parsed = JSON.parse(readFileSync12(path2, "utf8"));
     if (parsed === null || typeof parsed !== "object")
       return null;
     const o = parsed;
@@ -4487,12 +4546,12 @@ function changedFiles(a, b) {
 }
 
 // dist/src/docs/wiki-generate.js
-import { readFileSync as readFileSync13, statSync as statSync2 } from "node:fs";
+import { readFileSync as readFileSync14, statSync as statSync2 } from "node:fs";
 import { join as join20 } from "node:path";
 
 // dist/src/docs/anchors.js
-import { createHash as createHash5 } from "node:crypto";
-import { readFileSync as readFileSync12 } from "node:fs";
+import { createHash as createHash4 } from "node:crypto";
+import { readFileSync as readFileSync13 } from "node:fs";
 import { join as join19 } from "node:path";
 
 // dist/src/docs/write.js
@@ -4545,22 +4604,22 @@ function parseFilesIndex(content) {
 }
 
 // dist/src/docs/private-store.js
-import { mkdirSync as mkdirSync12, readFileSync as readFileSync14, writeFileSync as writeFileSync9, renameSync as renameSync8, existsSync as existsSync11 } from "node:fs";
+import { mkdirSync as mkdirSync12, readFileSync as readFileSync15, writeFileSync as writeFileSync10, renameSync as renameSync9, existsSync as existsSync11 } from "node:fs";
 import { homedir as homedir11 } from "node:os";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { dirname as dirname11, join as join21 } from "node:path";
 function privateStoreRoot() {
   return process.env.HIVEMIND_DOCS_PRIVATE_DIR || join21(homedir11(), ".hivemind", "docs-private");
 }
 function storeFile(project, scope) {
-  const key = createHash6("sha256").update(`${project}\0${scope}`).digest("hex");
+  const key = createHash5("sha256").update(`${project}\0${scope}`).digest("hex");
   return join21(privateStoreRoot(), `${key}.json`);
 }
 function readMap(file) {
   try {
     if (!existsSync11(file))
       return {};
-    const raw = JSON.parse(readFileSync14(file, "utf-8"));
+    const raw = JSON.parse(readFileSync15(file, "utf-8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
       return {};
     return raw;
@@ -5345,7 +5404,7 @@ async function executeCompiledBashCommand(api, memoryTable, sessionsTable, cmd, 
 }
 
 // dist/src/hooks/query-cache.js
-import { mkdirSync as mkdirSync13, readFileSync as readFileSync15, rmSync, writeFileSync as writeFileSync10 } from "node:fs";
+import { mkdirSync as mkdirSync13, readFileSync as readFileSync16, rmSync, writeFileSync as writeFileSync11 } from "node:fs";
 import { join as join23 } from "node:path";
 import { homedir as homedir12 } from "node:os";
 var log5 = (msg) => log("query-cache", msg);
@@ -5358,7 +5417,7 @@ function getSessionQueryCacheDir(sessionId, deps = {}) {
 function readCachedIndexContent(sessionId, deps = {}) {
   const { logFn = log5 } = deps;
   try {
-    return readFileSync15(join23(getSessionQueryCacheDir(sessionId, deps), INDEX_CACHE_FILE), "utf-8");
+    return readFileSync16(join23(getSessionQueryCacheDir(sessionId, deps), INDEX_CACHE_FILE), "utf-8");
   } catch (e) {
     if (e?.code === "ENOENT")
       return null;
@@ -5371,7 +5430,7 @@ function writeCachedIndexContent(sessionId, content, deps = {}) {
   try {
     const dir = getSessionQueryCacheDir(sessionId, deps);
     mkdirSync13(dir, { recursive: true });
-    writeFileSync10(join23(dir, INDEX_CACHE_FILE), content, "utf-8");
+    writeFileSync11(join23(dir, INDEX_CACHE_FILE), content, "utf-8");
   } catch (e) {
     logFn(`write failed for session=${sessionId}: ${e.message}`);
   }
@@ -5636,7 +5695,7 @@ function bashTouchesMemory(cmd) {
 }
 
 // dist/src/hooks/summary-state.js
-import { readFileSync as readFileSync16, writeFileSync as writeFileSync11, writeSync as writeSync2, mkdirSync as mkdirSync14, existsSync as existsSync12, unlinkSync as unlinkSync5, openSync as openSync3, closeSync as closeSync3, statSync as statSync3 } from "node:fs";
+import { readFileSync as readFileSync17, writeFileSync as writeFileSync12, writeSync as writeSync3, mkdirSync as mkdirSync14, existsSync as existsSync12, unlinkSync as unlinkSync5, openSync as openSync4, closeSync as closeSync4, statSync as statSync3 } from "node:fs";
 import { homedir as homedir14 } from "node:os";
 import { join as join25 } from "node:path";
 var dlog2 = (msg) => log("summary-state", msg);
@@ -5647,7 +5706,7 @@ function ownerPath(sessionId) {
 }
 function procInfo(pid) {
   try {
-    const s = readFileSync16(`/proc/${pid}/stat`, "utf-8");
+    const s = readFileSync17(`/proc/${pid}/stat`, "utf-8");
     const open = s.indexOf("(");
     const close = s.lastIndexOf(")");
     if (open < 0 || close < 0)
@@ -5680,7 +5739,7 @@ function recordSessionOwner(sessionId, agentComms = ["claude"], startPid = proce
     mkdirSync14(STATE_DIR, { recursive: true });
     const p = ownerPath(sessionId);
     const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync11(tmp, JSON.stringify(owner));
+    writeFileSync12(tmp, JSON.stringify(owner));
     renameAtomic(tmp, p);
   } catch (e) {
     dlog2(`recordSessionOwner failed for ${sessionId}: ${e.message}`);
@@ -5706,7 +5765,7 @@ function writeReadCacheFile(sessionId, virtualPath, content, deps = {}) {
     throw new Error(`writeReadCacheFile: path escapes cache root: ${absPath}`);
   }
   mkdirSync15(dirname13(absPath), { recursive: true });
-  writeFileSync12(absPath, content, "utf-8");
+  writeFileSync13(absPath, content, "utf-8");
   return absPath;
 }
 function buildReadDecision(file_path, description) {
