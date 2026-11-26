@@ -25,8 +25,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { assertValidSkillName, capSkillName, composeDescription, parseFrontmatter, type SkillFrontmatter } from "./skill-writer.js";
 import type { InstallLocation } from "./scope-config.js";
-import { entriesForRoot, loadManifest, pruneOrphanedEntries, recordPull, removePullEntry, unlinkSymlinks } from "./manifest.js";
+import { entriesForRoot, loadManifest, pruneOrphanedEntries, recordPull, removePullEntry, unlinkSymlinks, type PulledEntry } from "./manifest.js";
 import { detectAgentSkillsRoots } from "./agent-roots.js";
+import { isOwnSkill, parseContributorList } from "./ownership.js";
 
 /**
  * Tighter-than-skill-name validator for the author segment that becomes a
@@ -68,6 +69,18 @@ export interface PullOptions {
    * couldn't be fetched) falls back to the SELECT-then-catch path below.
    */
   tableExists?: (name: string) => boolean;
+  /**
+   * The current user. Their own rows (author, or listed contributor) install
+   * into the plain `<name>` slot (where their locally-mined copy lives), not
+   * `<name>--<author>`, so one skill has one dir and the gate continues its
+   * version chain.
+   */
+  selfAuthor?: string;
+  /**
+   * For global pulls: the project whose `.claude/skills/<name>` also counts
+   * as the user's own copy. An own row at or below that version is skipped.
+   */
+  projectCwd?: string;
 }
 
 export interface PullResultEntry {
@@ -308,13 +321,14 @@ function sameSorted(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * From the rows returned by the SELECT, keep only the highest-version
- * row per (project_key, name). The SQL already orders by
+ * row per (project_key, name, author). The SQL already orders by
  * (project_key ASC, name ASC, version DESC), so the first row seen for a
  * given composite key is the latest version.
  *
  * Important: keying by name alone would silently drop one of two distinct
  * skills that happen to share a name across projects (e.g. two repos both
- * have a `deploy` skill).
+ * have a `deploy` skill), and keying without the author would drop a
+ * second author's chain under the same name.
  */
 export function selectLatestPerName(rows: Record<string, unknown>[]): Record<string, unknown>[] {
   const seen = new Set<string>();
@@ -322,11 +336,56 @@ export function selectLatestPerName(rows: Record<string, unknown>[]): Record<str
   for (const r of rows) {
     const name = String(r.name ?? "");
     const projectKey = String(r.project_key ?? "");
+    const author = String(r.author ?? "");
     if (!name) continue;
-    const key = `${projectKey}\x00${name}`;
+    const key = `${projectKey}\x00${name}\x00${author}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);
+  }
+  return out;
+}
+
+function rowTime(row: Record<string, unknown>): number | null {
+  const t = Date.parse(String(row.created_at ?? ""));
+  return Number.isFinite(t) ? t : null;
+}
+
+/** True when `a` was created after `b`. Falls back to string order for odd timestamps. */
+function createdAfter(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const ta = rowTime(a);
+  const tb = rowTime(b);
+  if (ta !== null && tb !== null) return ta > tb;
+  return String(a.created_at ?? "") > String(b.created_at ?? "");
+}
+
+/**
+ * A chain (name, author A) is retired when a newer row of the same name by
+ * another author lists A as a contributor: `skillify dedupe` merged A's
+ * skill into that chain. Returns the surviving author per retired row.
+ */
+export function retiredChains(latest: Record<string, unknown>[]): Map<Record<string, unknown>, string> {
+  const byName = new Map<string, Record<string, unknown>[]>();
+  for (const r of latest) {
+    const name = String(r.name ?? "");
+    const list = byName.get(name) ?? [];
+    list.push(r);
+    byName.set(name, list);
+  }
+  const out = new Map<Record<string, unknown>, string>();
+  for (const rows of byName.values()) {
+    if (rows.length < 2) continue;
+    for (const r of rows) {
+      const author = String(r.author ?? "");
+      if (!author) continue;
+      const survivor = rows.find(o =>
+        o !== r &&
+        String(o.author ?? "") !== author &&
+        parseContributorList(o.contributors).includes(author) &&
+        createdAfter(o, r),
+      );
+      if (survivor) out.set(r, String(survivor.author));
+    }
   }
   return out;
 }
@@ -381,14 +440,7 @@ function parseSourceSessions(v: unknown): string[] {
 
 /** Same shape as parseSourceSessions but for the `contributors` column. */
 function parseContributors(v: unknown): string[] {
-  if (Array.isArray(v)) return v.map(String);
-  if (typeof v === "string") {
-    try {
-      const parsed = JSON.parse(v);
-      if (Array.isArray(parsed)) return parsed.map(String);
-    } catch { /* not JSON, fall through */ }
-  }
-  return [];
+  return parseContributorList(v);
 }
 
 function renderFrontmatter(fm: SkillFrontmatter): string {
@@ -412,6 +464,18 @@ function renderFrontmatter(fm: SkillFrontmatter): string {
   lines.push(`updated_at: ${fm.updated_at}`);
   lines.push("---");
   return lines.join("\n");
+}
+
+/** Read the frontmatter `author` of an existing local SKILL.md, or null. */
+export function readLocalAuthor(path: string): string | null {
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = parseFrontmatter(readFileSync(path, "utf-8"));
+    const a = parsed?.fm.author;
+    return typeof a === "string" && a.length > 0 ? a : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Read the version field of an existing local SKILL.md, or null if missing/unparseable. */
@@ -444,6 +508,68 @@ export function decideAction(args: {
     args.force;
   if (!shouldWrite) return "skipped";
   return args.dryRun ? "dryrun" : "wrote";
+}
+
+/**
+ * Move the user's own skill from a pull-managed legacy `<name>--<me>` dir
+ * into the `<name>` slot, when that slot is free. Content and version are
+ * kept, so the normal version check runs on the moved copy. When the slot
+ * is already taken, the legacy dir stays for `skillify dedupe`.
+ */
+/**
+ * A chain that `skillify dedupe` merged into another author's skill is no
+ * longer installed; a pull-managed copy of it left on disk would still load
+ * beside the merged skill. Retire the copy to SKILL.md.bak.
+ */
+function removeRetiredCopy(install: InstallLocation, root: string, rawName: string, author: string): void {
+  const dirNames = [`${capSkillName(rawName)}--${author}`, `${rawName}--${author}`];
+  const entries = entriesForRoot(loadManifest(), install, root);
+  const stale = entries.find(e => e.author === author && dirNames.includes(e.dirName));
+  if (!stale) return;
+  retireManagedCopy(install, root, stale);
+}
+
+/**
+ * Take a pull-managed copy out of the agents' view without deleting the
+ * user's files: its SKILL.md becomes SKILL.md.bak (a folder without SKILL.md
+ * is not a skill), its symlinks and manifest entry go. The .bak is safe to
+ * delete later.
+ */
+function retireManagedCopy(install: InstallLocation, root: string, copy: PulledEntry): void {
+  try {
+    const file = join(root, copy.dirName, "SKILL.md");
+    if (existsSync(file)) renameSync(file, `${file}.bak`);
+    unlinkSymlinks(copy.symlinks);
+    removePullEntry(install, root, copy.dirName);
+  } catch {
+    // Best effort: the copy stays until the next pull or dedupe.
+  }
+}
+
+/**
+ * An own row installs into the `<name>` slot. A pull-managed `<name>--<author>`
+ * copy of the same chain from an older pull must not stay beside it: with a
+ * free slot it becomes the slot; with an occupied slot (the row is written
+ * there below) the copy is retired to SKILL.md.bak, so the agent loads one skill.
+ */
+function adoptOwnLegacyDir(install: InstallLocation, root: string, name: string, legacyDirs: string[]): void {
+  const slot = join(root, name);
+  const entries = entriesForRoot(loadManifest(), install, root);
+  const legacy = entries.find(e => legacyDirs.includes(e.dirName) && existsSync(join(root, e.dirName)));
+  if (!legacy) return;
+  if (existsSync(slot)) {
+    retireManagedCopy(install, root, legacy);
+    return;
+  }
+  try {
+    renameSync(join(root, legacy.dirName), slot);
+    unlinkSymlinks(legacy.symlinks);
+    removePullEntry(install, root, legacy.dirName);
+    const symlinks = install === "global" ? fanOutSymlinks(slot, name, detectAgentSkillsRoots(root)) : [];
+    recordPull({ ...legacy, dirName: name, name, symlinks });
+  } catch {
+    // Best effort: the legacy copy stays usable where it is.
+  }
 }
 
 /**
@@ -501,6 +627,7 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
     }
   }
   const latest = selectLatestPerName(rows);
+  const retired = retiredChains(latest);
 
   const root = resolvePullDestination(opts.install, opts.cwd);
   const summary: PullSummary = { scanned: latest.length, wrote: 0, skipped: 0, dryrun: 0, entries: [] };
@@ -516,6 +643,19 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
     const rawName = String(row.name ?? "");
     if (!rawName) continue;
     const author = String(row.author ?? "");
+    // The chain was merged into another author's skill by `skillify dedupe`;
+    // that survivor row installs instead.
+    const mergedInto = retired.get(row);
+    if (mergedInto) {
+      if (!opts.dryRun) removeRetiredCopy(opts.install, root, rawName, author);
+      summary.entries.push({
+        name: rawName, remoteVersion: Number(row.version ?? 1), localVersion: null,
+        action: "skipped", destination: `(merged into ${mergedInto})`,
+        author, sourceAgent: String(row.source_agent ?? ""),
+      });
+      summary.skipped++;
+      continue;
+    }
     // Pulled skills land at `<root>/<name>--<author>/SKILL.md` so:
     //   1. Claude Code's skill loader (single-depth scan) sees them directly
     //   2. Cross-author name collisions stay disjoint on disk
@@ -576,7 +716,28 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
     // install cleanly. The capped name drives BOTH the frontmatter `name` and the
     // `<name>--<author>` directory base so the two stay consistent.
     const name = capSkillName(rawName);
-    const dirName = `${name}--${author}`;
+    const own = isOwnSkill(opts.selfAuthor, author, parseContributors(row.contributors));
+    const dirName = own ? name : `${name}--${author}`;
+
+    if (own) {
+      const projectFile = opts.install === "global" && opts.projectCwd
+        ? join(resolvePullDestination("project", opts.projectCwd), name, "SKILL.md")
+        : null;
+      const projectVersion = projectFile ? readLocalVersion(projectFile) : null;
+      // Versions compare only within one chain: a project copy by another
+      // author is not a reason to skip this row.
+      const sameChain = !projectFile || (readLocalAuthor(projectFile) ?? author) === author;
+      if (projectFile && sameChain && projectVersion !== null && projectVersion >= Number(row.version ?? 1)) {
+        summary.entries.push({
+          name, remoteVersion: Number(row.version ?? 1), localVersion: projectVersion,
+          action: "skipped", destination: projectFile,
+          author, sourceAgent: String(row.source_agent ?? ""),
+        });
+        summary.skipped++;
+        continue;
+      }
+      if (!opts.dryRun) adoptOwnLegacyDir(opts.install, root, name, [`${name}--${author}`, `${rawName}--${author}`]);
+    }
 
     // Two distinct over-long names can cap to the same destination (capping is
     // a lossy hash). Detect collisions both within this run (claimedDirs) AND
@@ -613,7 +774,7 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
     // is to fix that existing broken install, which is normally at an equal
     // version. Below we either migrate the stale copy's content or install the
     // remote row, then retire the stale dir.
-    const staleDir = name !== rawName ? `${rawName}--${author}` : null;
+    const staleDir = !own && name !== rawName ? `${rawName}--${author}` : null;
     // Only treat a stale dir as ours to migrate/retire when the manifest says
     // WE pulled it. An unmanaged `<rawName>--<author>` dir the user happens to
     // own is left untouched, and its content is never copied into the capped
@@ -625,11 +786,22 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
 
     const remoteVersion = Number(row.version ?? 1);
     const localVersion = readLocalVersion(skillFile);
+    // The slot holds the user's own chain, and this row is a survivor by
+    // another author that merged it: the versions are from different chains,
+    // so the slot is replaced (the old file stays as SKILL.md.bak).
+    const slotIsMyMergedChain = own && author !== opts.selfAuthor
+      && readLocalAuthor(skillFile) === opts.selfAuthor;
     const action = decideAction({
       remoteVersion, localVersion,
-      force: opts.force ?? false,
+      force: (opts.force ?? false) || slotIsMyMergedChain,
       dryRun: opts.dryRun ?? false,
     });
+
+    // The user's own locally-mined skill in this slot is theirs, not pull's:
+    // update it to the newer version, but never record it, so `unpull`
+    // cannot delete it. A survivor by another author is pull-managed.
+    const unmanagedLocal = own && author === opts.selfAuthor && localVersion !== null
+      && !entriesForRoot(loadManifest(), opts.install, root).some(e => e.dirName === dirName);
 
     let manifestError: string | undefined;
     if (action === "wrote") {
@@ -660,32 +832,34 @@ export async function runPull(opts: PullOptions): Promise<PullSummary> {
       // root, but only for global pulls. Project-local pulls live under
       // <cwd>/.claude/skills and shouldn't leak into user-global agent
       // dirs — that would defeat the project-scoping intent.
-      const symlinks = opts.install === "global"
+      const symlinks = opts.install === "global" && !unmanagedLocal
         ? fanOutSymlinks(skillDir, dirName, detectAgentSkillsRoots(root))
         : [];
       // Record in manifest so `unpull` can identify this entry as
       // pull-managed without relying on the `--<author>` dirname heuristic
       // and so the symlinks created above can be reversed by a single
       // manifest-driven unlink pass.
-      try {
-        recordPull({
-          dirName,
-          name,
-          rawName,
-          author,
-          projectKey: String(row.project_key ?? ""),
-          remoteVersion,
-          install: opts.install,
-          installRoot: root,
-          pulledAt: new Date().toISOString(),
-          symlinks,
-        });
-      } catch (e: any) {
-        // Skill is on disk but the manifest didn't record it — surface
-        // this in the entry so the dispatcher can warn. `unpull` will
-        // not be able to clean this entry via the manifest path until
-        // a successful re-pull populates it.
-        manifestError = e?.message ?? String(e);
+      if (!unmanagedLocal) {
+        try {
+          recordPull({
+            dirName,
+            name,
+            rawName,
+            author,
+            projectKey: String(row.project_key ?? ""),
+            remoteVersion,
+            install: opts.install,
+            installRoot: root,
+            pulledAt: new Date().toISOString(),
+            symlinks,
+          });
+        } catch (e: any) {
+          // Skill is on disk but the manifest didn't record it — surface
+          // this in the entry so the dispatcher can warn. `unpull` will
+          // not be able to clean this entry via the manifest path until
+          // a successful re-pull populates it.
+          manifestError = e?.message ?? String(e);
+        }
       }
     }
 

@@ -17,21 +17,21 @@ __export(index_marker_store_exports, {
   hasFreshIndexMarker: () => hasFreshIndexMarker,
   writeIndexMarker: () => writeIndexMarker
 });
-import { existsSync as existsSync2, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync6 } from "node:fs";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync7, readFileSync as readFileSync8, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join10 } from "node:path";
 import { tmpdir } from "node:os";
 function getIndexMarkerDir() {
-  return process.env.HIVEMIND_INDEX_MARKER_DIR ?? join8(tmpdir(), "hivemind-deeplake-indexes");
+  return process.env.HIVEMIND_INDEX_MARKER_DIR ?? join10(tmpdir(), "hivemind-deeplake-indexes");
 }
 function buildIndexMarkerPath(workspaceId, orgId, table, suffix) {
   const markerKey = [workspaceId, orgId, table, suffix].join("__").replace(/[^a-zA-Z0-9_.-]/g, "_");
-  return join8(getIndexMarkerDir(), `${markerKey}.json`);
+  return join10(getIndexMarkerDir(), `${markerKey}.json`);
 }
 function hasFreshIndexMarker(markerPath) {
-  if (!existsSync2(markerPath))
+  if (!existsSync3(markerPath))
     return false;
   try {
-    const raw = JSON.parse(readFileSync6(markerPath, "utf-8"));
+    const raw = JSON.parse(readFileSync8(markerPath, "utf-8"));
     const updatedAt = raw.updatedAt ? new Date(raw.updatedAt).getTime() : NaN;
     if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > INDEX_MARKER_TTL_MS)
       return false;
@@ -83,6 +83,17 @@ function configDir() {
 function credsPath() {
   return join3(configDir(), "credentials.json");
 }
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
 function loadCredentials(readFile = (p) => readFileSync2(p, "utf-8")) {
   try {
     return JSON.parse(readFile(credsPath()));
@@ -97,15 +108,155 @@ function loadCredentials(readFile = (p) => readFileSync2(p, "utf-8")) {
   }
 }
 
+// dist/src/dir-config.js
+import { readFileSync as readFileSync4 } from "node:fs";
+import { dirname, join as join5, resolve } from "node:path";
+
+// dist/src/config.js
+import { readFileSync as readFileSync3, existsSync } from "node:fs";
+import { join as join4 } from "node:path";
+import { homedir as homedir3, userInfo } from "node:os";
+
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env = process.env) {
+  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
+// dist/src/config.js
+function loadConfig() {
+  const home = homedir3();
+  const credPath = join4(home, ".deeplake", "credentials.json");
+  let creds = null;
+  if (existsSync(credPath)) {
+    try {
+      creds = JSON.parse(readFileSync3(credPath, "utf-8"));
+    } catch {
+      return null;
+    }
+  }
+  const token = process.env.HIVEMIND_TOKEN ?? creds?.token;
+  const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
+  if (!token || !orgId)
+    return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
+  return {
+    token,
+    orgId,
+    orgName: creds?.orgName ?? orgId,
+    userName: creds?.userName || userInfo().username || "unknown",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
+    apiUrl,
+    tableName: process.env.HIVEMIND_TABLE ?? "memory",
+    sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
+    skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
+    // Defaults match the table name written into the SQL — keep aligned
+    // with RULES_COLUMNS in deeplake-schema.ts and with the e2e test-org
+    // override convention (memory_test / sessions_test → goals_test, etc.)
+    // documented in CLAUDE.md.
+    rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
+    // Goals (VFS path classifier maps
+    //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
+    // See src/shell/deeplake-fs.ts for the translation logic and
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
+    goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
+    // Per-file documentation kept fresh on code deltas. INSERT-only
+    // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
+    // Phase 1: written/read through the `hivemind docs` CLI + worker via the
+    // src/docs store. NOT yet routed through the VFS path classifier — when
+    // VFS routing lands it MUST use the INSERT-only store, never the goals
+    // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
+    docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
+    codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join4(home, ".deeplake", "memory")
+  };
+}
+
+// dist/src/dir-config.js
+var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
+function findDirConfig(startDir, stopAt) {
+  let dir = resolve(startDir);
+  const boundary = stopAt ? resolve(stopAt) : null;
+  for (; ; ) {
+    for (const name of DIR_CONFIG_FILENAMES) {
+      const candidate = join5(dir, name);
+      try {
+        const raw = parseDirConfig(readFileSync4(candidate, "utf-8"));
+        if (raw)
+          return { path: candidate, raw };
+      } catch {
+      }
+    }
+    if (boundary && dir === boundary)
+      break;
+    const parent = dirname(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return null;
+}
+function parseDirConfig(contents) {
+  let parsed;
+  try {
+    parsed = JSON.parse(contents);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return null;
+  const o = parsed;
+  const out = {};
+  if (typeof o.orgId === "string")
+    out.orgId = o.orgId;
+  if (typeof o.orgName === "string")
+    out.orgName = o.orgName;
+  if (typeof o.workspaceId === "string")
+    out.workspaceId = o.workspaceId;
+  if (typeof o.collect === "boolean")
+    out.collect = o.collect;
+  return out;
+}
+function isHivemindEnabled(cwd) {
+  return findDirConfig(cwd)?.raw.collect !== false;
+}
+
 // dist/src/utils/stdin.js
 function readStdin() {
-  return new Promise((resolve4, reject) => {
+  return new Promise((resolve5, reject) => {
     let data = "";
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => data += chunk);
     process.stdin.on("end", () => {
       try {
-        resolve4(JSON.parse(data));
+        resolve5(JSON.parse(data));
       } catch (err) {
         reject(new Error(`Failed to parse hook input: ${err}`));
       }
@@ -135,16 +286,16 @@ function evaluateRules(trigger, ctx) {
 }
 
 // dist/src/notifications/queue.js
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync3, mkdirSync as mkdirSync4, openSync, closeSync, unlinkSync as unlinkSync2, statSync as statSync2 } from "node:fs";
-import { join as join5, resolve as resolve2 } from "node:path";
-import { homedir as homedir4 } from "node:os";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, mkdirSync as mkdirSync4, openSync, closeSync, unlinkSync as unlinkSync2, statSync as statSync2 } from "node:fs";
+import { join as join7, resolve as resolve3 } from "node:path";
+import { homedir as homedir5 } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // dist/src/utils/debug.js
 import { appendFileSync, mkdirSync as mkdirSync3 } from "node:fs";
-import { dirname, join as join4 } from "node:path";
-import { homedir as homedir3 } from "node:os";
-var LOG = join4(homedir3(), ".deeplake", "hook-debug.log");
+import { dirname as dirname2, join as join6 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+var LOG = join6(homedir4(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -152,7 +303,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync3(dirname(LOG), { recursive: true });
+    mkdirSync3(dirname2(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -161,10 +312,10 @@ function log(tag, msg) {
 
 // dist/src/utils/atomic-write.js
 import { renameSync as fsRenameSync, unlinkSync as fsUnlinkSync } from "node:fs";
-import { resolve, relative, isAbsolute } from "node:path";
+import { resolve as resolve2, relative, isAbsolute } from "node:path";
 function isPathInsideHome(path, home) {
-  const r = resolve(path);
-  const h = resolve(home);
+  const r = resolve2(path);
+  const h = resolve2(home);
   if (r === h)
     return true;
   const rel = relative(h, r);
@@ -208,14 +359,14 @@ var LOCK_RETRY_MAX = 50;
 var LOCK_RETRY_BASE_MS = 5;
 var LOCK_STALE_MS = 5e3;
 function queuePath() {
-  return join5(homedir4(), ".deeplake", "notifications-queue.json");
+  return join7(homedir5(), ".deeplake", "notifications-queue.json");
 }
 function lockPath() {
   return `${queuePath()}.lock`;
 }
 function readQueue() {
   try {
-    const raw = readFileSync3(queuePath(), "utf-8");
+    const raw = readFileSync5(queuePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.queue)) {
       log2(`queue malformed \u2192 treating as empty`);
@@ -231,18 +382,18 @@ function _isQueuePathInsideHome(path, home) {
 }
 function writeQueue(q) {
   const path = queuePath();
-  const home = resolve2(homedir4());
+  const home = resolve3(homedir5());
   if (!_isQueuePathInsideHome(path, home)) {
     throw new Error(`notifications-queue write blocked: ${path} is outside ${home}`);
   }
-  mkdirSync4(join5(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync4(join7(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync3(tmp, JSON.stringify(q, null, 2), { mode: 384 });
   renameAtomic(tmp, path);
 }
 async function withQueueLock(fn) {
   const path = lockPath();
-  mkdirSync4(join5(homedir4(), ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync4(join7(homedir5(), ".deeplake"), { recursive: true, mode: 448 });
   let fd = null;
   for (let attempt = 0; attempt < LOCK_RETRY_MAX; attempt++) {
     try {
@@ -298,17 +449,17 @@ async function enqueueNotification(n) {
 }
 
 // dist/src/notifications/state.js
-import { closeSync as closeSync2, mkdirSync as mkdirSync5, openSync as openSync2, readFileSync as readFileSync4, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { closeSync as closeSync2, mkdirSync as mkdirSync5, openSync as openSync2, readFileSync as readFileSync6, unlinkSync as unlinkSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { createHash } from "node:crypto";
-import { join as join6, resolve as resolve3 } from "node:path";
-import { homedir as homedir5 } from "node:os";
+import { join as join8, resolve as resolve4 } from "node:path";
+import { homedir as homedir6 } from "node:os";
 var log3 = (msg) => log("notifications-state", msg);
 function statePath() {
-  return join6(homedir5(), ".deeplake", "notifications-state.json");
+  return join8(homedir6(), ".deeplake", "notifications-state.json");
 }
 function readState() {
   try {
-    const raw = readFileSync4(statePath(), "utf-8");
+    const raw = readFileSync6(statePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || typeof parsed.shown !== "object") {
       log3(`state malformed \u2192 treating as empty`);
@@ -335,11 +486,11 @@ function bumpSessionCount(sessionId) {
 }
 function writeState(state) {
   const path = statePath();
-  const home = resolve3(homedir5());
+  const home = resolve4(homedir6());
   if (!isPathInsideHome(path, home)) {
     throw new Error(`notifications-state write blocked: ${path} is outside ${home}`);
   }
-  mkdirSync5(join6(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync5(join8(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync4(tmp, JSON.stringify(state, null, 2), { mode: 384 });
   renameAtomic(tmp, path);
@@ -360,8 +511,8 @@ function alreadyShown(state, n) {
   return prev.dedupKey === JSON.stringify(n.dedupKey);
 }
 function tryClaim(n) {
-  const home = resolve3(homedir5());
-  const claimsDir = join6(home, ".deeplake", "notifications-claims");
+  const home = resolve4(homedir6());
+  const claimsDir = join8(home, ".deeplake", "notifications-claims");
   try {
     mkdirSync5(claimsDir, { recursive: true, mode: 448 });
   } catch (e) {
@@ -381,8 +532,8 @@ function tryClaim(n) {
   }
 }
 function releaseClaim(n) {
-  const home = resolve3(homedir5());
-  const claimsDir = join6(home, ".deeplake", "notifications-claims");
+  const home = resolve4(homedir6());
+  const claimsDir = join8(home, ".deeplake", "notifications-claims");
   const claimPath = claimPathFor(claimsDir, n);
   try {
     unlinkSync3(claimPath);
@@ -395,7 +546,7 @@ function releaseClaim(n) {
 function claimPathFor(claimsDir, n) {
   const keyHash = createHash("sha256").update(JSON.stringify(n.dedupKey)).digest("hex").slice(0, 12);
   const safeId = n.id.replace(/[^a-zA-Z0-9_.-]/g, "_");
-  return join6(claimsDir, `${safeId}-${keyHash}`);
+  return join8(claimsDir, `${safeId}-${keyHash}`);
 }
 
 // dist/src/notifications/format.js
@@ -510,28 +661,6 @@ function emit(agent, notifications) {
   ADAPTERS[agent](notifications);
 }
 
-// dist/src/utils/api-url.js
-var DEFAULT_API_URL = "http://127.0.0.1:8787";
-var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-function isLocalApiUrl(apiUrl) {
-  try {
-    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-function apiUrlAllowed(apiUrl, env = process.env) {
-  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
-}
-function remoteRefusedMessage(apiUrl) {
-  let host = apiUrl;
-  try {
-    host = new URL(apiUrl).host;
-  } catch {
-  }
-  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
-}
-
 // dist/src/notifications/sources/backend.js
 var log4 = (msg) => log("notifications-backend", msg);
 var FETCH_TIMEOUT_MS = 1500;
@@ -607,14 +736,14 @@ async function fetchBackendNotifications(creds) {
 }
 
 // dist/src/notifications/sources/org-stats.js
-import { existsSync, mkdirSync as mkdirSync6, readFileSync as readFileSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { dirname as dirname2, join as join7 } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync6, readFileSync as readFileSync7, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { dirname as dirname3, join as join9 } from "node:path";
 var log5 = (msg) => log("notifications-org-stats", msg);
 var FETCH_TIMEOUT_MS2 = 1500;
 var CACHE_TTL_MS = 60 * 60 * 1e3;
 function cacheFilePath() {
-  return join7(homedir6(), ".deeplake", "hivemind-stats-cache.json");
+  return join9(homedir7(), ".deeplake", "hivemind-stats-cache.json");
 }
 var BALANCE_HEADER = "X-Activeloop-Balance-Cents";
 function parseBalanceHeader(resp) {
@@ -640,10 +769,10 @@ function scopeFromServer(s) {
   };
 }
 function readCache(scopeKey) {
-  if (!existsSync(cacheFilePath()))
+  if (!existsSync2(cacheFilePath()))
     return {};
   try {
-    const parsed = JSON.parse(readFileSync5(cacheFilePath(), "utf-8"));
+    const parsed = JSON.parse(readFileSync7(cacheFilePath(), "utf-8"));
     if (!parsed || typeof parsed !== "object")
       return {};
     if (parsed.scopeKey !== scopeKey)
@@ -664,7 +793,7 @@ function readCache(scopeKey) {
 }
 function writeCache(scopeKey, data) {
   try {
-    mkdirSync6(dirname2(cacheFilePath()), { recursive: true });
+    mkdirSync6(dirname3(cacheFilePath()), { recursive: true });
     const body = { fetchedAt: Date.now(), scopeKey, data };
     writeFileSync5(cacheFilePath(), JSON.stringify(body), "utf-8");
   } catch (e) {
@@ -813,17 +942,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -897,7 +1015,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -1022,8 +1139,8 @@ function getQueryTimeoutMs() {
 function sleep2(ms, signal) {
   if (signal?.aborted)
     return Promise.reject(new Error("aborted"));
-  return new Promise((resolve4, reject) => {
-    const t = setTimeout(resolve4, ms);
+  return new Promise((resolve5, reject) => {
+    const t = setTimeout(resolve5, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(t);
       reject(new Error("aborted"));
@@ -1058,7 +1175,7 @@ var Semaphore = class {
       this.active++;
       return;
     }
-    await new Promise((resolve4) => this.waiting.push(resolve4));
+    await new Promise((resolve5) => this.waiting.push(resolve5));
   }
   release() {
     this.active--;
@@ -1466,27 +1583,6 @@ var DeeplakeApi = class {
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
   }
   /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log6(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log6(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
-  }
-  /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
    *
    * INSERT-only version-bumped (same write pattern as rules/skills): every
@@ -1600,28 +1696,28 @@ ${bullets}`;
 }
 
 // dist/src/notifications/sources/cold-start-brief.js
-import { existsSync as existsSync3, readdirSync, statSync as statSync3, writeFileSync as writeFileSync7, readFileSync as readFileSync7, openSync as openSync3, readSync, closeSync as closeSync3 } from "node:fs";
-import { join as join9 } from "node:path";
-import { homedir as homedir7 } from "node:os";
+import { existsSync as existsSync4, readdirSync, statSync as statSync3, writeFileSync as writeFileSync7, readFileSync as readFileSync9, openSync as openSync3, readSync, closeSync as closeSync3 } from "node:fs";
+import { join as join11 } from "node:path";
+import { homedir as homedir8 } from "node:os";
 var log8 = (m) => log("notifications-cold-start-brief", m);
 var WINDOW_DAYS_CAP = 60;
 var HARD_TIMEOUT_MS = 3500;
 var HEAD_TAIL_BYTES = 32 * 1024;
 var RECALL_MIN_HITS = 3;
 var ABANDONED_MIN_HITS = 1;
-var PROJECTS_DIR = () => join9(homedir7(), ".claude", "projects");
-var STATE_FILE = () => join9(homedir7(), ".claude", ".hivemind_brief_state.json");
+var PROJECTS_DIR = () => join11(homedir8(), ".claude", "projects");
+var STATE_FILE = () => join11(homedir8(), ".claude", ".hivemind_brief_state.json");
 var RECALL_RE = new RegExp("\\b(what (was|were) (i|we) (doing|working)|where (did|was) (i|we) (leave|left|stop)|continue from|pick.{0,20}(up|back|where)|remind me|what'?s (my|the) (todo|status|state|progress)|what'?s (open|pending|left|next)|recap|summari[sz]e (my|the|last|recent)|todo list|catch me up|where (am|are) (i|we)|what (have|did) (i|we) (done|been doing)|read (my|the) last \\d+ sessions)\\b", "i");
 var ABANDON_RE = /(next time|next session|todo[: ]|still need|left off|come back to|pick this up|finish.*later|continue.*tomorrow)/i;
 var RENUDGE_MS = 24 * 60 * 60 * 1e3;
 function hasState() {
-  return existsSync3(STATE_FILE());
+  return existsSync4(STATE_FILE());
 }
 function lastBriefMs() {
   try {
-    if (!existsSync3(STATE_FILE()))
+    if (!existsSync4(STATE_FILE()))
       return null;
-    const raw = JSON.parse(readFileSync7(STATE_FILE(), "utf-8"));
+    const raw = JSON.parse(readFileSync9(STATE_FILE(), "utf-8"));
     const t = typeof raw?.lastBriefTs === "string" ? Date.parse(raw.lastBriefTs) : NaN;
     return Number.isNaN(t) ? null : t;
   } catch {
@@ -1760,7 +1856,7 @@ function mineLocal(cutoff) {
   const out = [];
   const deadline = Date.now() + HARD_TIMEOUT_MS;
   const base = PROJECTS_DIR();
-  if (!existsSync3(base))
+  if (!existsSync4(base))
     return out;
   let projDirs;
   try {
@@ -1773,7 +1869,7 @@ function mineLocal(cutoff) {
       break;
     let files;
     try {
-      files = readdirSync(join9(base, d));
+      files = readdirSync(join11(base, d));
     } catch {
       continue;
     }
@@ -1782,7 +1878,7 @@ function mineLocal(cutoff) {
         continue;
       if (Date.now() > deadline)
         break;
-      const s = loadLocalSession(join9(base, d, f), cutoff);
+      const s = loadLocalSession(join11(base, d, f), cutoff);
       if (s)
         out.push(s);
     }
@@ -1871,68 +1967,6 @@ async function pickColdStartBrief(creds) {
   }
 }
 
-// dist/src/config.js
-import { readFileSync as readFileSync8, existsSync as existsSync4 } from "node:fs";
-import { join as join10 } from "node:path";
-import { homedir as homedir8, userInfo } from "node:os";
-function loadConfig() {
-  const home = homedir8();
-  const credPath = join10(home, ".deeplake", "credentials.json");
-  let creds = null;
-  if (existsSync4(credPath)) {
-    try {
-      creds = JSON.parse(readFileSync8(credPath, "utf-8"));
-    } catch {
-      return null;
-    }
-  }
-  const token = process.env.HIVEMIND_TOKEN ?? creds?.token;
-  const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
-  if (!token || !orgId)
-    return null;
-  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
-  if (!apiUrlAllowed(apiUrl)) {
-    try {
-      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
-    } catch {
-    }
-    return null;
-  }
-  return {
-    token,
-    orgId,
-    orgName: creds?.orgName ?? orgId,
-    userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl,
-    tableName: process.env.HIVEMIND_TABLE ?? "memory",
-    sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
-    skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
-    // Defaults match the table name written into the SQL — keep aligned
-    // with RULES_COLUMNS in deeplake-schema.ts and with the e2e test-org
-    // override convention (memory_test / sessions_test → goals_test, etc.)
-    // documented in CLAUDE.md.
-    rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
-    //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
-    // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
-    goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
-    // Per-file documentation kept fresh on code deltas. INSERT-only
-    // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
-    // Phase 1: written/read through the `hivemind docs` CLI + worker via the
-    // src/docs store. NOT yet routed through the VFS path classifier — when
-    // VFS routing lands it MUST use the INSERT-only store, never the goals
-    // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
-    docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
-    codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join10(home, ".deeplake", "memory")
-  };
-}
-
 // dist/src/utils/project-name.js
 import { basename } from "node:path";
 function projectNameFromCwd(cwd) {
@@ -1940,23 +1974,23 @@ function projectNameFromCwd(cwd) {
 }
 
 // dist/src/hooks/summary-state.js
-import { readFileSync as readFileSync9, writeFileSync as writeFileSync8, writeSync, mkdirSync as mkdirSync8, existsSync as existsSync5, unlinkSync as unlinkSync4, openSync as openSync4, closeSync as closeSync4, statSync as statSync4 } from "node:fs";
+import { readFileSync as readFileSync10, writeFileSync as writeFileSync8, writeSync, mkdirSync as mkdirSync8, existsSync as existsSync5, unlinkSync as unlinkSync4, openSync as openSync4, closeSync as closeSync4, statSync as statSync4 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
-import { join as join11 } from "node:path";
-var STATE_DIR = join11(homedir9(), ".claude", "hooks", "summary-state");
+import { join as join12 } from "node:path";
+var STATE_DIR = join12(homedir9(), ".claude", "hooks", "summary-state");
 var YIELD_BUF = new Int32Array(new SharedArrayBuffer(4));
 function statePath2(sessionId) {
-  return join11(STATE_DIR, `${sessionId}.json`);
+  return join12(STATE_DIR, `${sessionId}.json`);
 }
 function endedMarkerPath(sessionId) {
-  return join11(STATE_DIR, `${sessionId}.ended`);
+  return join12(STATE_DIR, `${sessionId}.ended`);
 }
 function ownerPath(sessionId) {
-  return join11(STATE_DIR, `${sessionId}.owner`);
+  return join12(STATE_DIR, `${sessionId}.owner`);
 }
 function procInfo(pid) {
   try {
-    const s = readFileSync9(`/proc/${pid}/stat`, "utf-8");
+    const s = readFileSync10(`/proc/${pid}/stat`, "utf-8");
     const open = s.indexOf("(");
     const close = s.lastIndexOf(")");
     if (open < 0 || close < 0)
@@ -1970,7 +2004,7 @@ function procInfo(pid) {
 }
 function readOwner(sessionId) {
   try {
-    return JSON.parse(readFileSync9(ownerPath(sessionId), "utf-8"));
+    return JSON.parse(readFileSync10(ownerPath(sessionId), "utf-8"));
   } catch {
     return null;
   }
@@ -2016,16 +2050,16 @@ var MAX_BRIEF_SESSIONS = 2;
 var SCAN_LIMIT = 20;
 var QUERY_TIMEOUT_MS = 4e3;
 function withTimeout(p, ms, fallback) {
-  return new Promise((resolve4) => {
-    const t = setTimeout(() => resolve4(fallback), ms);
+  return new Promise((resolve5) => {
+    const t = setTimeout(() => resolve5(fallback), ms);
     if (typeof t.unref === "function")
       t.unref();
     p.then((v) => {
       clearTimeout(t);
-      resolve4(v);
+      resolve5(v);
     }, () => {
       clearTimeout(t);
-      resolve4(fallback);
+      resolve5(fallback);
     });
   });
 }
@@ -2191,18 +2225,18 @@ async function pickResumeBrief(creds, currentSessionId) {
 }
 
 // dist/src/notifications/usage-tracker.js
-import { appendFileSync as appendFileSync2, existsSync as existsSync6, mkdirSync as mkdirSync9, readFileSync as readFileSync10, readdirSync as readdirSync2 } from "node:fs";
-import { dirname as dirname3, join as join12 } from "node:path";
+import { appendFileSync as appendFileSync2, existsSync as existsSync6, mkdirSync as mkdirSync9, readFileSync as readFileSync11, readdirSync as readdirSync2 } from "node:fs";
+import { dirname as dirname4, join as join13 } from "node:path";
 import { homedir as homedir10 } from "node:os";
 var log10 = (msg) => log("usage-tracker", msg);
 function statsFilePath() {
-  return join12(homedir10(), ".deeplake", "usage-stats.jsonl");
+  return join13(homedir10(), ".deeplake", "usage-stats.jsonl");
 }
 function readUsageRecords() {
   try {
     if (!existsSync6(statsFilePath()))
       return [];
-    const raw = readFileSync10(statsFilePath(), "utf-8");
+    const raw = readFileSync11(statsFilePath(), "utf-8");
     const out = [];
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
@@ -2239,7 +2273,7 @@ function sumMetric(records, key) {
 function countUserGeneratedSkills(userName) {
   if (!userName)
     return 0;
-  const dir = join12(homedir10(), ".claude", "skills");
+  const dir = join13(homedir10(), ".claude", "skills");
   if (!existsSync6(dir))
     return 0;
   const suffix = `--${userName}`;
@@ -2540,7 +2574,8 @@ async function drainSessionStart(opts) {
       state,
       localSkillsCount: opts.localSkillsCount ?? null,
       latestInsightEntry: opts.latestInsightEntry ?? null,
-      sessionCount: opts.sessionCount
+      sessionCount: opts.sessionCount,
+      embeddingsStatus: opts.embeddingsStatus
     };
     const fromRules = evaluateRules("session_start", ctx);
     const fromQueue = queue.queue;
@@ -2625,19 +2660,155 @@ var referralInviteRule = {
   }
 };
 
+// dist/src/notifications/rules/embeddings-nudge.js
+var embeddingsNudgeRule = {
+  id: "embeddings-nudge",
+  trigger: "session_start",
+  evaluate({ embeddingsStatus: embeddingsStatus2 }) {
+    if (embeddingsStatus2 === void 0 || embeddingsStatus2 === "enabled")
+      return null;
+    return {
+      id: "embeddings-nudge",
+      severity: "warn",
+      title: "Semantic memory search is off \u2014 embeddings not enabled",
+      body: "Run `hivemind embeddings install` to enable semantic search over your team's memory. Until then, memory search is keyword-only.",
+      // Stable key → shown once, ever.
+      dedupKey: { v: 1 }
+    };
+  }
+};
+
+// dist/src/embeddings/disable.js
+import { createRequire } from "node:module";
+import { homedir as homedir12 } from "node:os";
+import { join as join15 } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// dist/src/user-config.js
+import { existsSync as existsSync7, mkdirSync as mkdirSync10, readFileSync as readFileSync12, renameSync as renameSync2, writeFileSync as writeFileSync9 } from "node:fs";
+import { homedir as homedir11 } from "node:os";
+import { dirname as dirname5, join as join14 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join14(homedir11(), ".deeplake", "config.json");
+var _cache = null;
+var _migrated = false;
+function readUserConfig() {
+  if (_cache !== null)
+    return _cache;
+  const path = _configPath();
+  if (!existsSync7(path)) {
+    _cache = {};
+    return _cache;
+  }
+  try {
+    const raw = readFileSync12(path, "utf-8");
+    const parsed = JSON.parse(raw);
+    _cache = isPlainObject(parsed) ? parsed : {};
+  } catch {
+    _cache = {};
+  }
+  return _cache;
+}
+function writeUserConfig(patch) {
+  const current = readUserConfig();
+  const merged = deepMerge(current, patch);
+  const path = _configPath();
+  const dir = dirname5(path);
+  if (!existsSync7(dir))
+    mkdirSync10(dir, { recursive: true });
+  const tmp = `${path}.tmp.${process.pid}`;
+  writeFileSync9(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
+  renameSync2(tmp, path);
+  _cache = merged;
+  return merged;
+}
+function getEmbeddingsEnabled() {
+  const cfg = readUserConfig();
+  if (cfg.embeddings && typeof cfg.embeddings.enabled === "boolean") {
+    return cfg.embeddings.enabled;
+  }
+  if (_migrated) {
+    return migrationValueFromEnv();
+  }
+  _migrated = true;
+  const enabled = migrationValueFromEnv();
+  try {
+    writeUserConfig({ embeddings: { enabled } });
+  } catch {
+    _cache = { ...cfg ?? {}, embeddings: { ...cfg?.embeddings ?? {}, enabled } };
+  }
+  return enabled;
+}
+function migrationValueFromEnv() {
+  const raw = process.env.HIVEMIND_EMBEDDINGS;
+  if (raw === void 0)
+    return false;
+  if (raw === "false")
+    return false;
+  return true;
+}
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function deepMerge(base, patch) {
+  const out = { ...base };
+  for (const key of Object.keys(patch)) {
+    const patchVal = patch[key];
+    const baseVal = base[key];
+    if (isPlainObject(patchVal) && isPlainObject(baseVal)) {
+      out[key] = { ...baseVal, ...patchVal };
+    } else if (patchVal !== void 0) {
+      out[key] = patchVal;
+    }
+  }
+  return out;
+}
+
+// dist/src/embeddings/disable.js
+var cachedStatus = null;
+function defaultResolveTransformers() {
+  const sharedDir = join15(homedir12(), ".hivemind", "embed-deps");
+  try {
+    createRequire(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
+    return;
+  } catch {
+  }
+  createRequire(import.meta.url).resolve("@huggingface/transformers");
+}
+var _resolve = defaultResolveTransformers;
+var _readEnabled = getEmbeddingsEnabled;
+function detectStatus() {
+  if (!_readEnabled())
+    return "user-disabled";
+  try {
+    _resolve();
+    return "enabled";
+  } catch {
+    return "no-transformers";
+  }
+}
+function embeddingsStatus() {
+  if (cachedStatus !== null)
+    return cachedStatus;
+  cachedStatus = detectStatus();
+  return cachedStatus;
+}
+
 // dist/src/hooks/session-notifications.js
 var log15 = (msg) => log("session-notifications", msg);
 registerRule(referralInviteRule);
+registerRule(embeddingsNudgeRule);
 async function main() {
   if (process.env.HIVEMIND_WIKI_WORKER === "1")
     return;
   const input = await readStdin().catch(() => ({}));
+  if (!isHivemindEnabled(input?.cwd ?? process.cwd()))
+    return;
   const rawSessionId = typeof input?.session_id === "string" ? input.session_id.trim() : "";
   const sessionId = rawSessionId.length > 0 ? rawSessionId : void 0;
   const source = typeof input?.source === "string" ? input.source : void 0;
   const sessionCount = bumpSessionCount(sessionId);
   const creds = loadCredentials();
-  await drainSessionStart({ agent: "claude-code", creds, sessionId, source, sessionCount });
+  await drainSessionStart({ agent: "claude-code", creds, sessionId, source, sessionCount, embeddingsStatus: embeddingsStatus() });
 }
 main().catch((e) => {
   log15(`fatal: ${e?.message ?? String(e)}`);

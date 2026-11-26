@@ -17,21 +17,21 @@ __export(index_marker_store_exports, {
   hasFreshIndexMarker: () => hasFreshIndexMarker,
   writeIndexMarker: () => writeIndexMarker
 });
-import { existsSync as existsSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync6, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join8 } from "node:path";
 import { tmpdir } from "node:os";
 function getIndexMarkerDir() {
-  return process.env.HIVEMIND_INDEX_MARKER_DIR ?? join7(tmpdir(), "hivemind-deeplake-indexes");
+  return process.env.HIVEMIND_INDEX_MARKER_DIR ?? join8(tmpdir(), "hivemind-deeplake-indexes");
 }
 function buildIndexMarkerPath(workspaceId, orgId, table, suffix) {
   const markerKey = [workspaceId, orgId, table, suffix].join("__").replace(/[^a-zA-Z0-9_.-]/g, "_");
-  return join7(getIndexMarkerDir(), `${markerKey}.json`);
+  return join8(getIndexMarkerDir(), `${markerKey}.json`);
 }
 function hasFreshIndexMarker(markerPath) {
   if (!existsSync2(markerPath))
     return false;
   try {
-    const raw = JSON.parse(readFileSync5(markerPath, "utf-8"));
+    const raw = JSON.parse(readFileSync6(markerPath, "utf-8"));
     const updatedAt = raw.updatedAt ? new Date(raw.updatedAt).getTime() : NaN;
     if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > INDEX_MARKER_TTL_MS)
       return false;
@@ -94,6 +94,23 @@ function hivemindInstallIDHeader() {
   if (!id)
     return {};
   return { "X-Hivemind-Install-Id": id };
+}
+
+// dist/src/utils/client-os.js
+var HIVEMIND_OS_HEADER = "X-Hivemind-OS";
+var OS_NAMES = {
+  darwin: "macos",
+  win32: "windows",
+  linux: "linux"
+};
+function hivemindOsValue() {
+  return OS_NAMES[process.platform] ?? "";
+}
+function hivemindOsHeader() {
+  const os = hivemindOsValue();
+  if (!os)
+    return {};
+  return { [HIVEMIND_OS_HEADER]: os };
 }
 
 // dist/src/dashboard/open.js
@@ -177,6 +194,17 @@ function configDir2() {
 function credsPath() {
   return join3(configDir2(), "credentials.json");
 }
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
 function loadCredentials(readFile = (p) => readFileSync2(p, "utf-8")) {
   try {
     return JSON.parse(readFile(credsPath()));
@@ -215,8 +243,161 @@ function deleteCredentials() {
   }
 }
 
+// dist/src/dir-config.js
+import { readFileSync as readFileSync4 } from "node:fs";
+import { dirname, join as join5, resolve } from "node:path";
+
+// dist/src/config.js
+import { readFileSync as readFileSync3, existsSync } from "node:fs";
+import { join as join4 } from "node:path";
+import { homedir as homedir3, userInfo } from "node:os";
+
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env = process.env) {
+  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
+// dist/src/config.js
+function loadConfig() {
+  const home = homedir3();
+  const credPath = join4(home, ".deeplake", "credentials.json");
+  let creds = null;
+  if (existsSync(credPath)) {
+    try {
+      creds = JSON.parse(readFileSync3(credPath, "utf-8"));
+    } catch {
+      return null;
+    }
+  }
+  const token = process.env.HIVEMIND_TOKEN ?? creds?.token;
+  const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
+  if (!token || !orgId)
+    return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
+  return {
+    token,
+    orgId,
+    orgName: creds?.orgName ?? orgId,
+    userName: creds?.userName || userInfo().username || "unknown",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
+    apiUrl,
+    tableName: process.env.HIVEMIND_TABLE ?? "memory",
+    sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
+    skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
+    // Defaults match the table name written into the SQL — keep aligned
+    // with RULES_COLUMNS in deeplake-schema.ts and with the e2e test-org
+    // override convention (memory_test / sessions_test → goals_test, etc.)
+    // documented in CLAUDE.md.
+    rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
+    // Goals (VFS path classifier maps
+    //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
+    // See src/shell/deeplake-fs.ts for the translation logic and
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
+    goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
+    // Per-file documentation kept fresh on code deltas. INSERT-only
+    // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
+    // Phase 1: written/read through the `hivemind docs` CLI + worker via the
+    // src/docs store. NOT yet routed through the VFS path classifier — when
+    // VFS routing lands it MUST use the INSERT-only store, never the goals
+    // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
+    docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
+    codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join4(home, ".deeplake", "memory")
+  };
+}
+
+// dist/src/dir-config.js
+var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
+function findDirConfig(startDir, stopAt) {
+  let dir = resolve(startDir);
+  const boundary = stopAt ? resolve(stopAt) : null;
+  for (; ; ) {
+    for (const name of DIR_CONFIG_FILENAMES) {
+      const candidate = join5(dir, name);
+      try {
+        const raw = parseDirConfig(readFileSync4(candidate, "utf-8"));
+        if (raw)
+          return { path: candidate, raw };
+      } catch {
+      }
+    }
+    if (boundary && dir === boundary)
+      break;
+    const parent = dirname(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  return null;
+}
+function parseDirConfig(contents) {
+  let parsed;
+  try {
+    parsed = JSON.parse(contents);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return null;
+  const o = parsed;
+  const out = {};
+  if (typeof o.orgId === "string")
+    out.orgId = o.orgId;
+  if (typeof o.orgName === "string")
+    out.orgName = o.orgName;
+  if (typeof o.workspaceId === "string")
+    out.workspaceId = o.workspaceId;
+  if (typeof o.collect === "boolean")
+    out.collect = o.collect;
+  return out;
+}
+function resolveDirConfig(base, cwd, envOverride) {
+  const found = findDirConfig(cwd);
+  if (!found)
+    return { config: base, collect: true, found: null };
+  const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
+  const config = {
+    ...base,
+    orgId,
+    orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
+  };
+  return { config, collect: found.raw.collect !== false, found };
+}
+
 // dist/src/commands/auth.js
-var DEFAULT_API_URL = "https://api.deeplake.ai";
+var DEFAULT_API_URL2 = "https://api.deeplake.ai";
 function decodeJwtPayload(token) {
   try {
     const parts = token.split(".");
@@ -230,15 +411,16 @@ function decodeJwtPayload(token) {
     return null;
   }
 }
-async function apiGet(path, token, apiUrl, orgId) {
+async function apiGet(path, token, apiUrl, orgId, signal) {
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
-    ...deeplakeClientHeader()
+    ...deeplakeClientHeader(),
+    ...hivemindOsHeader()
   };
   if (orgId)
     headers["X-Activeloop-Org-Id"] = orgId;
-  const resp = await fetch(`${apiUrl}${path}`, { headers });
+  const resp = await fetch(`${apiUrl}${path}`, { headers, signal });
   if (!resp.ok)
     throw new Error(`API ${resp.status}: ${await resp.text().catch(() => "")}`);
   return resp.json();
@@ -247,7 +429,8 @@ async function apiPost(path, body, token, apiUrl, orgId) {
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
-    ...deeplakeClientHeader()
+    ...deeplakeClientHeader(),
+    ...hivemindOsHeader()
   };
   if (orgId)
     headers["X-Activeloop-Org-Id"] = orgId;
@@ -260,7 +443,8 @@ async function apiDelete(path, token, apiUrl, orgId) {
   const headers = {
     Authorization: `Bearer ${token}`,
     "Content-Type": "application/json",
-    ...deeplakeClientHeader()
+    ...deeplakeClientHeader(),
+    ...hivemindOsHeader()
   };
   if (orgId)
     headers["X-Activeloop-Org-Id"] = orgId;
@@ -277,12 +461,13 @@ function hivemindReferrerHeader(ref) {
 function signupFlowHeader() {
   return { "X-Deeplake-Signup-Flow": "hivemind" };
 }
-async function requestDeviceCode(apiUrl = DEFAULT_API_URL, ref) {
+async function requestDeviceCode(apiUrl = DEFAULT_API_URL2, ref) {
   const resp = await fetch(`${apiUrl}/auth/device/code`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...deeplakeClientHeader(),
+      ...hivemindOsHeader(),
       ...hivemindInstallIDHeader(),
       ...hivemindReferrerHeader(ref),
       ...signupFlowHeader()
@@ -292,12 +477,13 @@ async function requestDeviceCode(apiUrl = DEFAULT_API_URL, ref) {
     throw new Error(`Device flow unavailable: HTTP ${resp.status}`);
   return resp.json();
 }
-async function pollForToken(deviceCode, apiUrl = DEFAULT_API_URL) {
+async function pollForToken(deviceCode, apiUrl = DEFAULT_API_URL2) {
   const resp = await fetch(`${apiUrl}/auth/device/token`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...deeplakeClientHeader(),
+      ...hivemindOsHeader(),
       ...hivemindInstallIDHeader(),
       // The backend resolves/creates the user on this poll (trackDeviceFlowAuth),
       // so the flow header must ride along here too — the /auth/device/code
@@ -322,7 +508,7 @@ async function pollForToken(deviceCode, apiUrl = DEFAULT_API_URL) {
 function openBrowser(url) {
   return openInBrowser(url).attempted;
 }
-async function deviceFlowLogin(apiUrl = DEFAULT_API_URL, ref) {
+async function deviceFlowLogin(apiUrl = DEFAULT_API_URL2, ref) {
   const code = await requestDeviceCode(apiUrl, ref);
   const opened = openBrowser(code.verification_uri_complete);
   const msg = [
@@ -346,7 +532,7 @@ Open this URL: ${code.verification_uri_complete}`,
   }
   throw new Error("Device code expired.");
 }
-async function listOrgs(token, apiUrl = DEFAULT_API_URL) {
+async function listOrgs(token, apiUrl = DEFAULT_API_URL2) {
   const data = await apiGet("/organizations", token, apiUrl);
   return Array.isArray(data) ? data : [];
 }
@@ -354,7 +540,7 @@ async function switchOrg(orgId, orgName) {
   const creds = loadCredentials();
   if (!creds)
     throw new Error("Not logged in. Run deeplake login first.");
-  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL;
+  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL2;
   const tokenName = `deeplake-plugin-switch-${Date.now()}`;
   const tokenData = await apiPost("/users/me/tokens", {
     name: tokenName,
@@ -363,8 +549,12 @@ async function switchOrg(orgId, orgName) {
   }, creds.token, apiUrl);
   saveCredentials({ ...creds, orgId, orgName, token: tokenData.token.token });
 }
-async function listWorkspaces(token, apiUrl = DEFAULT_API_URL, orgId) {
-  const raw = await apiGet("/workspaces", token, apiUrl, orgId);
+function findWorkspace(wsList, ref) {
+  const lc = ref.toLowerCase();
+  return wsList.find((w) => w.id === ref) ?? wsList.find((w) => w.name && w.name.toLowerCase() === lc);
+}
+async function listWorkspaces(token, apiUrl = DEFAULT_API_URL2, orgId, signal) {
+  const raw = await apiGet("/workspaces", token, apiUrl, orgId, signal);
   const data = raw.data ?? raw;
   return Array.isArray(data) ? data : [];
 }
@@ -374,14 +564,14 @@ async function switchWorkspace(workspaceId) {
     throw new Error("Not logged in. Run deeplake login first.");
   saveCredentials({ ...creds, workspaceId });
 }
-async function inviteMember(username, accessMode, token, orgId, apiUrl = DEFAULT_API_URL) {
+async function inviteMember(username, accessMode, token, orgId, apiUrl = DEFAULT_API_URL2) {
   await apiPost(`/organizations/${orgId}/members/invite`, { username, access_mode: accessMode }, token, apiUrl, orgId);
 }
-async function listMembers(token, orgId, apiUrl = DEFAULT_API_URL) {
+async function listMembers(token, orgId, apiUrl = DEFAULT_API_URL2) {
   const data = await apiGet(`/organizations/${orgId}/members`, token, apiUrl, orgId);
   return data.members ?? [];
 }
-async function removeMember(userId, token, orgId, apiUrl = DEFAULT_API_URL) {
+async function removeMember(userId, token, orgId, apiUrl = DEFAULT_API_URL2) {
   await apiDelete(`/organizations/${orgId}/members/${userId}`, token, apiUrl, orgId);
 }
 async function saveCredentialsFromToken(token, apiUrl, opts = {}) {
@@ -452,95 +642,9 @@ Using: ${orgName}
   saveCredentials(creds);
   return creds;
 }
-async function login(apiUrl = DEFAULT_API_URL, ref) {
+async function login(apiUrl = DEFAULT_API_URL2, ref) {
   const { token: authToken } = await deviceFlowLogin(apiUrl, ref);
   return saveCredentialsFromToken(authToken, apiUrl, { skipTokenMint: false });
-}
-
-// dist/src/config.js
-import { readFileSync as readFileSync3, existsSync } from "node:fs";
-import { join as join4 } from "node:path";
-import { homedir as homedir3, userInfo } from "node:os";
-
-// dist/src/utils/api-url.js
-var DEFAULT_API_URL2 = "http://127.0.0.1:8787";
-var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
-function isLocalApiUrl(apiUrl) {
-  try {
-    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-function apiUrlAllowed(apiUrl, env = process.env) {
-  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
-}
-function remoteRefusedMessage(apiUrl) {
-  let host = apiUrl;
-  try {
-    host = new URL(apiUrl).host;
-  } catch {
-  }
-  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
-}
-
-// dist/src/config.js
-function loadConfig() {
-  const home = homedir3();
-  const credPath = join4(home, ".deeplake", "credentials.json");
-  let creds = null;
-  if (existsSync(credPath)) {
-    try {
-      creds = JSON.parse(readFileSync3(credPath, "utf-8"));
-    } catch {
-      return null;
-    }
-  }
-  const token = process.env.HIVEMIND_TOKEN ?? creds?.token;
-  const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
-  if (!token || !orgId)
-    return null;
-  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL2;
-  if (!apiUrlAllowed(apiUrl)) {
-    try {
-      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
-    } catch {
-    }
-    return null;
-  }
-  return {
-    token,
-    orgId,
-    orgName: creds?.orgName ?? orgId,
-    userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl,
-    tableName: process.env.HIVEMIND_TABLE ?? "memory",
-    sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
-    skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
-    // Defaults match the table name written into the SQL — keep aligned
-    // with RULES_COLUMNS in deeplake-schema.ts and with the e2e test-org
-    // override convention (memory_test / sessions_test → goals_test, etc.)
-    // documented in CLAUDE.md.
-    rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
-    //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
-    // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
-    goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
-    // Per-file documentation kept fresh on code deltas. INSERT-only
-    // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
-    // Phase 1: written/read through the `hivemind docs` CLI + worker via the
-    // src/docs store. NOT yet routed through the VFS path classifier — when
-    // VFS routing lands it MUST use the INSERT-only store, never the goals
-    // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
-    docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
-    codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join4(home, ".deeplake", "memory")
-  };
 }
 
 // dist/src/deeplake-api.js
@@ -548,9 +652,9 @@ import { randomUUID as randomUUID2 } from "node:crypto";
 
 // dist/src/utils/debug.js
 import { appendFileSync, mkdirSync as mkdirSync3 } from "node:fs";
-import { dirname, join as join5 } from "node:path";
+import { dirname as dirname2, join as join6 } from "node:path";
 import { homedir as homedir4 } from "node:os";
-var LOG = join5(homedir4(), ".deeplake", "hook-debug.log");
+var LOG = join6(homedir4(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -558,7 +662,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync3(dirname(LOG), { recursive: true });
+    mkdirSync3(dirname2(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -655,17 +759,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -739,7 +832,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -788,17 +880,17 @@ async function healMissingColumns(args) {
 }
 
 // dist/src/notifications/queue.js
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync3, mkdirSync as mkdirSync4, openSync, closeSync, unlinkSync as unlinkSync2, statSync as statSync2 } from "node:fs";
-import { join as join6, resolve as resolve2 } from "node:path";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, mkdirSync as mkdirSync4, openSync, closeSync, unlinkSync as unlinkSync2, statSync as statSync2 } from "node:fs";
+import { join as join7, resolve as resolve3 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // dist/src/utils/atomic-write.js
 import { renameSync as fsRenameSync, unlinkSync as fsUnlinkSync } from "node:fs";
-import { resolve, relative, isAbsolute } from "node:path";
+import { resolve as resolve2, relative, isAbsolute } from "node:path";
 function isPathInsideHome(path, home) {
-  const r = resolve(path);
-  const h = resolve(home);
+  const r = resolve2(path);
+  const h = resolve2(home);
   if (r === h)
     return true;
   const rel = relative(h, r);
@@ -842,14 +934,14 @@ var LOCK_RETRY_MAX = 50;
 var LOCK_RETRY_BASE_MS = 5;
 var LOCK_STALE_MS = 5e3;
 function queuePath() {
-  return join6(homedir5(), ".deeplake", "notifications-queue.json");
+  return join7(homedir5(), ".deeplake", "notifications-queue.json");
 }
 function lockPath() {
   return `${queuePath()}.lock`;
 }
 function readQueue() {
   try {
-    const raw = readFileSync4(queuePath(), "utf-8");
+    const raw = readFileSync5(queuePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.queue)) {
       log2(`queue malformed \u2192 treating as empty`);
@@ -865,18 +957,18 @@ function _isQueuePathInsideHome(path, home) {
 }
 function writeQueue(q) {
   const path = queuePath();
-  const home = resolve2(homedir5());
+  const home = resolve3(homedir5());
   if (!_isQueuePathInsideHome(path, home)) {
     throw new Error(`notifications-queue write blocked: ${path} is outside ${home}`);
   }
-  mkdirSync4(join6(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync4(join7(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync3(tmp, JSON.stringify(q, null, 2), { mode: 384 });
   renameAtomic(tmp, path);
 }
 async function withQueueLock(fn) {
   const path = lockPath();
-  mkdirSync4(join6(homedir5(), ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync4(join7(homedir5(), ".deeplake"), { recursive: true, mode: 448 });
   let fd = null;
   for (let attempt = 0; attempt < LOCK_RETRY_MAX; attempt++) {
     try {
@@ -1452,27 +1544,6 @@ var DeeplakeApi = class {
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
   }
   /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log3(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log3(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
-  }
-  /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
    *
    * INSERT-only version-bumped (same write pattern as rules/skills): every
@@ -1497,29 +1568,29 @@ var DeeplakeApi = class {
 };
 
 // dist/src/cli/util.js
-import { existsSync as existsSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync6, writeFileSync as writeFileSync5, cpSync, symlinkSync, unlinkSync as unlinkSync3, lstatSync } from "node:fs";
-import { join as join8, dirname as dirname2 } from "node:path";
+import { existsSync as existsSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync7, readdirSync, writeFileSync as writeFileSync5, cpSync, rmSync, symlinkSync, unlinkSync as unlinkSync3, lstatSync } from "node:fs";
+import { join as join9, dirname as dirname3 } from "node:path";
 import { homedir as homedir6 } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 var HOME = homedir6();
 function claudeDesktopConfigDir() {
   if (process.platform === "darwin")
-    return join8(HOME, "Library", "Application Support", "Claude");
+    return join9(HOME, "Library", "Application Support", "Claude");
   if (process.platform === "win32")
-    return join8(process.env.APPDATA ?? join8(HOME, "AppData", "Roaming"), "Claude");
-  return join8(HOME, ".config", "Claude");
+    return join9(process.env.APPDATA ?? join9(HOME, "AppData", "Roaming"), "Claude");
+  return join9(HOME, ".config", "Claude");
 }
 var PLATFORM_MARKERS = [
-  { id: "claude", markerDir: join8(HOME, ".claude") },
-  { id: "codex", markerDir: join8(HOME, ".codex") },
-  { id: "claw", markerDir: join8(HOME, ".openclaw") },
-  { id: "cursor", markerDir: join8(HOME, ".cursor") },
-  { id: "hermes", markerDir: join8(HOME, ".hermes") },
+  { id: "claude", markerDir: join9(HOME, ".claude") },
+  { id: "codex", markerDir: join9(HOME, ".codex") },
+  { id: "claw", markerDir: join9(HOME, ".openclaw") },
+  { id: "cursor", markerDir: join9(HOME, ".cursor") },
+  { id: "hermes", markerDir: join9(HOME, ".hermes") },
   // pi (badlogic/pi-mono coding-agent) — config at ~/.pi/agent/. pi exposes
   // a rich extension event API (session_start / input / tool_call /
   // tool_result / message_end / session_shutdown / etc.) — Tier 1 capable.
-  { id: "pi", markerDir: join8(HOME, ".pi") },
+  { id: "pi", markerDir: join9(HOME, ".pi") },
   // claude_cowork — Anthropic's agentic desktop assistant, hosted in the
   // Claude Desktop app. Registers the shared hivemind MCP server into
   // claude_desktop_config.json (recall-only; capture is the desktop app's
@@ -1666,68 +1737,6 @@ To delete, use: --all, --before <date>, or --session-id <id>`);
   console.log(`Deleted ${sessionsDeleted} session(s) and ${summariesDeleted} summary file(s).`);
 }
 
-// dist/src/dir-config.js
-import { readFileSync as readFileSync7 } from "node:fs";
-import { dirname as dirname3, join as join9, resolve as resolve3 } from "node:path";
-var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
-function findDirConfig(startDir, stopAt) {
-  let dir = resolve3(startDir);
-  const boundary = stopAt ? resolve3(stopAt) : null;
-  for (; ; ) {
-    for (const name of DIR_CONFIG_FILENAMES) {
-      const candidate = join9(dir, name);
-      try {
-        const raw = parseDirConfig(readFileSync7(candidate, "utf-8"));
-        if (raw)
-          return { path: candidate, raw };
-      } catch {
-      }
-    }
-    if (boundary && dir === boundary)
-      break;
-    const parent = dirname3(dir);
-    if (parent === dir)
-      break;
-    dir = parent;
-  }
-  return null;
-}
-function parseDirConfig(contents) {
-  let parsed;
-  try {
-    parsed = JSON.parse(contents);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    return null;
-  const o = parsed;
-  const out = {};
-  if (typeof o.orgId === "string")
-    out.orgId = o.orgId;
-  if (typeof o.orgName === "string")
-    out.orgName = o.orgName;
-  if (typeof o.workspaceId === "string")
-    out.workspaceId = o.workspaceId;
-  if (typeof o.collect === "boolean")
-    out.collect = o.collect;
-  return out;
-}
-function resolveDirConfig(base, cwd, envOverride) {
-  const found = findDirConfig(cwd);
-  if (!found)
-    return { config: base, collect: true, found: null };
-  const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
-  const config = {
-    ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
-    orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
-  };
-  return { config, collect: found.raw.collect !== false, found };
-}
-
 // dist/src/commands/whoami.js
 var DEFAULT_API = "https://api.deeplake.ai";
 function renderWhoami(config, creds, cwd) {
@@ -1805,9 +1814,8 @@ async function runAuthCommand(args) {
           process.exit(1);
         }
         const prevWs = creds.workspaceId ?? "default";
-        const lcPrev = prevWs.toLowerCase();
         const wsList = await listWorkspaces(creds.token, apiUrl, match.id);
-        const matchedWs = wsList.find((w) => w.id === prevWs || w.name && w.name.toLowerCase() === lcPrev);
+        const matchedWs = findWorkspace(wsList, prevWs);
         await switchOrg(match.id, match.name);
         console.log(`Switched to org: ${match.name}`);
         if (!matchedWs) {
@@ -1854,8 +1862,7 @@ async function runAuthCommand(args) {
           process.exit(1);
         }
         const wsList = await listWorkspaces(creds.token, apiUrl, creds.orgId);
-        const lcTarget = target.toLowerCase();
-        const match = wsList.find((w) => w.id === target || w.name && w.name.toLowerCase() === lcTarget);
+        const match = findWorkspace(wsList, target);
         if (!match) {
           console.log(`Workspace not found: ${target}`);
           if (wsList.length > 0) {

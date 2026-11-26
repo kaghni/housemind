@@ -20,9 +20,9 @@
 
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { loadCredentials, healDriftedOrgToken } from "../../commands/auth.js";
+import { loadCredentials, healDriftedOrgToken, resolveWorkspaceOverride } from "../../commands/auth.js";
 import { loadConfig } from "../../config.js";
-import { resolveDirConfig } from "../../dir-config.js";
+import { resolveDirConfig, isHivemindEnabled } from "../../dir-config.js";
 import { DeeplakeApi } from "../../deeplake-api.js";
 import { renderContextBlock } from "../shared/context-renderer.js";
 import { createPlaceholderSummary } from "../shared/placeholder-summary.js";
@@ -63,7 +63,7 @@ Organization management — each argument is SEPARATE (do NOT quote subcommands 
 - hivemind org list                           — list organizations
 - hivemind org switch <name-or-id>            — switch organization
 - hivemind workspaces                         — list workspaces
-- hivemind workspace <id>                     — switch workspace
+- hivemind workspace switch <name-or-id>      — switch workspace
 - hivemind invite <email> <ADMIN|WRITE|READ>  — invite member (ALWAYS ask user which role before inviting)
 - hivemind members                            — list members
 - hivemind remove <user-id>                   — remove member
@@ -124,10 +124,12 @@ async function main(): Promise<void> {
   if (process.env.HIVEMIND_WIKI_WORKER === "1") return;
 
   const input = await readStdin<CursorSessionStartInput>();
+  if (!isHivemindEnabled(resolveCwd(input))) return; // .hivemind "collect": false → fully inactive
   const sessionId = resolveSessionId(input);
   const cwd = resolveCwd(input);
 
   let creds = loadCredentials();
+  let workspaceWarning = "";
   if (!creds?.token) {
     log("no credentials found");
     const auto = maybeAutoMineLocal();
@@ -135,6 +137,10 @@ async function main(): Promise<void> {
   } else {
     log(`credentials loaded: org=${creds.orgName ?? creds.orgId}`);
     creds = await healDriftedOrgToken(creds, log);
+    // Must run before loadConfig() below so the learned alias is on disk.
+    const wsOverride = await resolveWorkspaceOverride(creds, log, cwd);
+    creds = wsOverride.creds;
+    workspaceWarning = wsOverride.warning ? `\n${wsOverride.warning}` : "";
   }
 
   // Centralized autoupdate fires BEFORE the DB ensure-table calls — those
@@ -159,7 +165,7 @@ async function main(): Promise<void> {
   // reused for the placeholder write and the disclosure banner below.
   const baseConfig = loadConfig();
   const dirRes = baseConfig ? resolveDirConfig(baseConfig, cwd) : null;
-  const collectHere = captureEnabled && (dirRes?.collect ?? true);
+  const collectHere = captureEnabled;
   let rulesBlock = "";
   if (creds?.token) {
     try {
@@ -174,9 +180,7 @@ async function main(): Promise<void> {
           await createPlaceholder(api, table, sessionId, cwd, config.userName, config.orgName, config.workspaceId, pluginVersion);
           log("placeholder created");
         } else {
-          log(dirRes && !dirRes.collect
-            ? `placeholder + schema ensure skipped (.hivemind collect:false ${dirRes.found?.path})`
-            : "placeholder + schema ensure skipped (HIVEMIND_CAPTURE=false)");
+          log("placeholder + schema ensure skipped (HIVEMIND_CAPTURE=false)");
         }
         // Read-only renderer. Cursor's additional_context is invisible
         // to the user (model-only), so the full block is fine. Renderer
@@ -226,21 +230,19 @@ async function main(): Promise<void> {
 
   // Disclose the EFFECTIVE identity (after any `.hivemind` overlay).
   const effConfig = dirRes?.config ?? baseConfig;
-  const routed = !!(dirRes?.found && dirRes.collect && baseConfig &&
+  const routed = !!(dirRes?.found && baseConfig &&
     (dirRes.config.orgId !== baseConfig.orgId || dirRes.config.workspaceId !== baseConfig.workspaceId));
   const effOrg = effConfig ? (effConfig.orgName ?? effConfig.orgId) : (creds?.orgName ?? creds?.orgId);
   const effWs = effConfig ? effConfig.workspaceId : (creds?.workspaceId ?? "default");
-  const identityLine = dirRes && !dirRes.collect
-    ? `Deeplake capture is disabled for this directory (${dirRes.found?.path}); memory search still uses org: ${effOrg}`
-    : `Logged in to Deeplake as org: ${effOrg} (workspace: ${effWs})${routed ? ` · routed by ${dirRes?.found?.path}` : ""}`;
+  const identityLine = `Logged in to Deeplake as org: ${effOrg} (workspace: ${effWs})${routed ? ` · routed by ${dirRes?.found?.path}` : ""}`;
   const baseContext = creds?.token
-    ? `${context}\n${identityLine}${versionNotice}`
+    ? `${context}\n${identityLine}${workspaceWarning}${versionNotice}`
     : `${context}\nNot logged in to Deeplake. Run: hivemind login${localMinedNote}${versionNotice}`;
   // Cursor cannot route Write/Edit through hivemind hooks (its
   // pre-tool-use only intercepts Shell). So the agent here uses
   // the CLI variant — `hivemind goal add/list/...` invoked as
-  // shell commands. Same end state (rows in hivemind_goals /
-  // hivemind_kpis), different code path inside the agent.
+  // shell commands. Same end state (rows in hivemind_goals),
+  // different code path inside the agent.
   const baseWithGoals = creds?.token ? `${baseContext}\n\n${GOALS_INSTRUCTIONS_CLI}` : baseContext;
   const withRules = rulesBlock
     ? `${baseWithGoals}\n\n${rulesBlock}`

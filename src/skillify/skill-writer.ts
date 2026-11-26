@@ -63,6 +63,8 @@ export interface WriteSkillArgs {
 export interface MergeSkillArgs {
   skillsRoot: string;
   name: string;            // existing skill to merge into
+  /** Directory of the target when it differs from `name` (a pulled `<name>--<author>` copy). */
+  dirName?: string;
   description?: string;    // optional override
   body: string;            // merged body returned by gate
   newSourceSessions: string[];
@@ -216,7 +218,7 @@ export function composeDescription(description: string, trigger?: string): strin
 }
 
 /** Render YAML-ish frontmatter. Conservative quoting — no embedded newlines. */
-function renderFrontmatter(fm: SkillFrontmatter): string {
+export function renderFrontmatter(fm: SkillFrontmatter): string {
   const lines: string[] = ["---"];
   lines.push(`name: ${fm.name}`);
   lines.push(`description: ${JSON.stringify(composeDescription(fm.description, fm.trigger))}`);
@@ -331,7 +333,7 @@ export function writeNewSkill(args: WriteSkillArgs): SkillWriteResult {
  */
 export function mergeSkill(args: MergeSkillArgs): SkillWriteResult {
   assertValidSkillName(args.name);
-  const path = skillPath(args.skillsRoot, args.name);
+  const path = skillPath(args.skillsRoot, args.dirName ?? args.name);
   if (!existsSync(path)) {
     throw new Error(`skill ${args.name} does not exist at ${path}; use writeNewSkill`);
   }

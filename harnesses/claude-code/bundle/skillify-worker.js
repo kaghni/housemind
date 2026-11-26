@@ -2,7 +2,7 @@
 
 // dist/src/skillify/skillify-worker.js
 import { readFileSync as readFileSync3, writeFileSync as writeFileSync3, existsSync as existsSync5, appendFileSync as appendFileSync2, rmSync } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join9 } from "node:path";
 
 // dist/src/utils/debug.js
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -241,7 +241,7 @@ ${args.body.trim()}
 }
 function mergeSkill(args) {
   assertValidSkillName(args.name);
-  const path = skillPath(args.skillsRoot, args.name);
+  const path = skillPath(args.skillsRoot, args.dirName ?? args.name);
   if (!existsSync(path)) {
     throw new Error(`skill ${args.name} does not exist at ${path}; use writeNewSkill`);
   }
@@ -304,42 +304,54 @@ function resolveSkillsRoot(install, cwd) {
   return join2(cwd, ".claude", "skills");
 }
 
+// dist/src/skillify/ownership.js
+function isOwnSkill(me, author, contributors = []) {
+  if (!me)
+    return false;
+  return author === me || contributors.includes(me);
+}
+
 // dist/src/skillify/existing-skills.js
-function listAllExistingSkills(cwd) {
+function listAllExistingSkills(cwd, userName) {
   const projectRoot = resolveSkillsRoot("project", cwd);
   const globalRoot = resolveSkillsRoot("global", cwd);
   const tag = (source) => (s) => {
     const parsed = parseFrontmatter(s.body);
     const author = typeof parsed?.fm.author === "string" && parsed.fm.author.length > 0 ? parsed.fm.author : void 0;
-    return { name: s.name, body: s.body, source, author };
+    const contributors = Array.isArray(parsed?.fm.contributors) ? parsed.fm.contributors.map(String) : [];
+    const version = typeof parsed?.fm.version === "number" ? parsed.fm.version : 1;
+    const fmName = typeof parsed?.fm.name === "string" ? parsed.fm.name : "";
+    const ownPulledCopy = source === "global" && isOwnSkill(userName, author, contributors) && !!fmName && s.name === `${fmName}--${author}`;
+    return { name: ownPulledCopy ? fmName : s.name, dirName: s.name, body: s.body, source, author, contributors, version };
   };
   const tagged = [
     ...listSkills(projectRoot).map(tag("project")),
     ...listSkills(globalRoot).map(tag("global"))
   ];
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
+  const byName = /* @__PURE__ */ new Map();
   for (const s of tagged) {
-    if (seen.has(s.name))
-      continue;
-    seen.add(s.name);
-    out.push(s);
+    const kept = byName.get(s.name);
+    if (!kept || s.version > kept.version)
+      byName.set(s.name, s);
   }
-  return out;
+  return [...byName.values()];
 }
-function renderExistingSkillsBlock(cwd, charCap) {
-  const skills = listAllExistingSkills(cwd);
+function renderExistingSkillsBlock(cwd, charCap, userName) {
+  const skills = listAllExistingSkills(cwd, userName);
   if (skills.length === 0) {
     return {
       mergeTargetNames: [],
+      mergeTargets: {},
       block: "(no existing skills \u2014 MERGE is NOT a valid choice; pick KEEP or SKIP only)"
     };
   }
   let total = 0;
   const out = [];
   const mergeTargetNames = [];
+  const mergeTargets = {};
   for (const s of skills) {
-    const sourceTag = s.source === "project" ? "project" : "global, read-only";
+    const mergeable = s.source === "project" || isOwnSkill(userName, s.author, s.contributors);
+    const sourceTag = mergeable ? s.source : "global, read-only";
     const authorTag = s.author ? `, author=${s.author}` : "";
     const block = `--- existing skill [${sourceTag}${authorTag}]: ${s.name} ---
 ${s.body}
@@ -350,10 +362,12 @@ ${s.body}
     }
     out.push(block);
     total += block.length;
-    if (s.source === "project")
-      mergeTargetNames.push(s.name);
+    if (!mergeable)
+      continue;
+    mergeTargetNames.push(s.name);
+    mergeTargets[s.name] = { install: s.source, skillsRoot: resolveSkillsRoot(s.source, cwd), dirName: s.dirName };
   }
-  return { mergeTargetNames, block: out.join("\n") };
+  return { mergeTargetNames, mergeTargets, block: out.join("\n") };
 }
 
 // dist/src/skillify/skills-table.js
@@ -446,17 +460,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -530,7 +533,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -675,9 +677,33 @@ function parseVerdict(raw) {
 
 // dist/src/skillify/gate-runner.js
 import { existsSync as existsSync2 } from "node:fs";
-import { createRequire } from "node:module";
+
+// dist/src/hooks/wiki-worker-spawn.js
+import { realpathSync } from "node:fs";
+import { basename, dirname as dirname2, join as join4 } from "node:path";
+
+// dist/src/utils/resolve-cli-bin.js
+import { execFileSync } from "node:child_process";
 import { homedir as homedir3 } from "node:os";
 import { join as join3 } from "node:path";
+
+// dist/src/hooks/wiki-worker-spawn.js
+var CLAUDE_BYPASS_FLAGS = ["--permission-mode", "bypassPermissions"];
+function permissionFlags(grants, quotePaths = false) {
+  if (!grants)
+    return [...CLAUDE_BYPASS_FLAGS];
+  const flags = [];
+  for (const dir of grants.addDirs ?? [])
+    flags.push("--add-dir", quotePaths ? `"${dir}"` : dir);
+  if (grants.allowedTools?.length)
+    flags.push("--allowedTools", ...grants.allowedTools);
+  return flags.length > 0 ? flags : [...CLAUDE_BYPASS_FLAGS];
+}
+
+// dist/src/skillify/gate-runner.js
+import { createRequire } from "node:module";
+import { homedir as homedir4 } from "node:os";
+import { join as join5 } from "node:path";
 var requireForCp = createRequire(import.meta.url);
 var { execFileSync: runChildProcess } = requireForCp("node:child_process");
 var inheritedEnv = process;
@@ -689,7 +715,7 @@ function firstExistingPath(candidates) {
   return null;
 }
 function findAgentBin(agent) {
-  const home = homedir3();
+  const home = homedir4();
   switch (agent) {
     // /usr/bin/<name> is included in every candidate list — that's the
     // common Linux package-manager install path (apt, dnf, pacman). Old
@@ -698,45 +724,45 @@ function findAgentBin(agent) {
     // #170 caught the gap.
     case "claude_code":
       return firstExistingPath([
-        join3(home, ".claude", "local", "claude"),
+        join5(home, ".claude", "local", "claude"),
         "/usr/local/bin/claude",
         "/usr/bin/claude",
-        join3(home, ".npm-global", "bin", "claude"),
-        join3(home, ".local", "bin", "claude"),
+        join5(home, ".npm-global", "bin", "claude"),
+        join5(home, ".local", "bin", "claude"),
         "/opt/homebrew/bin/claude"
-      ]) ?? join3(home, ".claude", "local", "claude");
+      ]) ?? join5(home, ".claude", "local", "claude");
     case "codex":
       return firstExistingPath([
         "/usr/local/bin/codex",
         "/usr/bin/codex",
-        join3(home, ".npm-global", "bin", "codex"),
-        join3(home, ".local", "bin", "codex"),
+        join5(home, ".npm-global", "bin", "codex"),
+        join5(home, ".local", "bin", "codex"),
         "/opt/homebrew/bin/codex"
       ]) ?? "/usr/local/bin/codex";
     case "cursor":
       return firstExistingPath([
         "/usr/local/bin/cursor-agent",
         "/usr/bin/cursor-agent",
-        join3(home, ".npm-global", "bin", "cursor-agent"),
-        join3(home, ".local", "bin", "cursor-agent"),
+        join5(home, ".npm-global", "bin", "cursor-agent"),
+        join5(home, ".local", "bin", "cursor-agent"),
         "/opt/homebrew/bin/cursor-agent"
       ]) ?? "/usr/local/bin/cursor-agent";
     case "hermes":
       return firstExistingPath([
-        join3(home, ".local", "bin", "hermes"),
+        join5(home, ".local", "bin", "hermes"),
         "/usr/local/bin/hermes",
         "/usr/bin/hermes",
-        join3(home, ".npm-global", "bin", "hermes"),
+        join5(home, ".npm-global", "bin", "hermes"),
         "/opt/homebrew/bin/hermes"
-      ]) ?? join3(home, ".local", "bin", "hermes");
+      ]) ?? join5(home, ".local", "bin", "hermes");
     case "pi":
       return firstExistingPath([
-        join3(home, ".local", "bin", "pi"),
+        join5(home, ".local", "bin", "pi"),
         "/usr/local/bin/pi",
         "/usr/bin/pi",
-        join3(home, ".npm-global", "bin", "pi"),
+        join5(home, ".npm-global", "bin", "pi"),
         "/opt/homebrew/bin/pi"
-      ]) ?? join3(home, ".local", "bin", "pi");
+      ]) ?? join5(home, ".local", "bin", "pi");
   }
 }
 function buildArgs(agent, prompt, opts) {
@@ -748,8 +774,7 @@ function buildArgs(agent, prompt, opts) {
         "--no-session-persistence",
         "--model",
         "haiku",
-        "--permission-mode",
-        "bypassPermissions"
+        ...permissionFlags(opts.grants)
       ];
     case "codex":
       return [
@@ -831,23 +856,23 @@ function resolveRecordScope(args) {
 
 // dist/src/skillify/state.js
 import { readFileSync as readFileSync2, writeFileSync as writeFileSync2, writeSync, mkdirSync as mkdirSync3, renameSync as renameSync2, rmdirSync, existsSync as existsSync4, lstatSync, unlinkSync, openSync, closeSync } from "node:fs";
-import { join as join6 } from "node:path";
+import { join as join8 } from "node:path";
 
 // dist/src/utils/repo-identity.js
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { basename as basename2, resolve } from "node:path";
 
 // dist/src/skillify/legacy-migration.js
 import { existsSync as existsSync3, renameSync } from "node:fs";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { dirname as dirname3, join as join7 } from "node:path";
 
 // dist/src/skillify/state-dir.js
-import { homedir as homedir4 } from "node:os";
-import { join as join4 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { join as join6 } from "node:path";
 function getStateDir() {
   const override = process.env.HIVEMIND_STATE_DIR?.trim();
-  return override && override.length > 0 ? override : join4(homedir4(), ".deeplake", "state", "skillify");
+  return override && override.length > 0 ? override : join6(homedir5(), ".deeplake", "state", "skillify");
 }
 
 // dist/src/skillify/legacy-migration.js
@@ -860,7 +885,7 @@ function migrateLegacyStateDir() {
     return;
   attempted = true;
   const current = getStateDir();
-  const legacy = join5(dirname2(current), "skilify");
+  const legacy = join7(dirname3(current), "skilify");
   if (!existsSync3(legacy))
     return;
   if (existsSync3(current))
@@ -886,10 +911,10 @@ var TRIGGER_THRESHOLD = (() => {
   return Number.isInteger(n) && n > 0 ? n : 20;
 })();
 function statePath(projectKey) {
-  return join6(getStateDir(), `${projectKey}.json`);
+  return join8(getStateDir(), `${projectKey}.json`);
 }
 function lockPath(projectKey) {
-  return join6(getStateDir(), `${projectKey}.lock`);
+  return join8(getStateDir(), `${projectKey}.lock`);
 }
 function readState(projectKey) {
   migrateLegacyStateDir();
@@ -985,8 +1010,8 @@ function releaseWorkerLock(projectKey) {
 var cfg = JSON.parse(readFileSync3(process.argv[2], "utf-8"));
 globalThis.__hivemind_tuning__ = cfg.tuning ?? {};
 var tmpDir = cfg.tmpDir;
-var verdictPath = join7(tmpDir, "verdict.json");
-var promptPath = join7(tmpDir, "prompt.txt");
+var verdictPath = join9(tmpDir, "verdict.json");
+var promptPath = join9(tmpDir, "prompt.txt");
 var SESSIONS_TO_MINE = 10;
 var PAIR_CHAR_CAP = 2e3;
 var TOTAL_PAIRS_CHAR_CAP = 4e4;
@@ -1111,8 +1136,7 @@ ${answer}
   }
   return out.join("\n");
 }
-function buildPrompt(pairs) {
-  const existing = renderExistingSkillsBlock(cfg.cwd, EXISTING_SKILLS_CHAR_CAP);
+function buildPrompt(pairs, existing) {
   const mergeTargetsClause = existing.mergeTargetNames.length > 0 ? `MERGE is allowed only if your "name" is EXACTLY one of: [${existing.mergeTargetNames.join(", ")}]. Any other name MUST use KEEP, not MERGE.` : `MERGE is FORBIDDEN \u2014 there are no existing skills to merge into. Use KEEP or SKIP only.`;
   return [
     `You are a skill curator for the "${cfg.project}" project. You decide whether the recent`,
@@ -1221,7 +1245,8 @@ async function main() {
       return;
     }
     wlog(`extracted ${allPairs.length} pairs across ${usable.length} sessions`);
-    const prompt = buildPrompt(allPairs);
+    const existing = renderExistingSkillsBlock(cfg.cwd, EXISTING_SKILLS_CHAR_CAP, cfg.userName);
+    const prompt = buildPrompt(allPairs, existing);
     writeFileSync3(promptPath, prompt);
     const gateAgent = cfg.gateAgent ?? cfg.agent;
     wlog(`running gate (agent=${cfg.agent}, gateAgent=${gateAgent}, bin=${cfg.gateBin}, prompt=${prompt.length} chars)`);
@@ -1229,6 +1254,10 @@ async function main() {
       agent: gateAgent,
       prompt,
       bin: cfg.gateBin,
+      // The prompt offers the model a verdict path inside tmpDir, which lives
+      // outside the session cwd. Grant it explicitly so the Write-tool branch
+      // survives an enterprise policy that disables bypassPermissions.
+      grants: { addDirs: [tmpDir], allowedTools: ["Read", "Write"] },
       cursorModel: cfg.cursorModel,
       hermesProvider: cfg.hermesProvider,
       hermesModel: cfg.hermesModel,
@@ -1237,9 +1266,9 @@ async function main() {
       timeoutMs: 12e4
     });
     try {
-      writeFileSync3(join7(tmpDir, "gate-stdout.txt"), gate.stdout);
+      writeFileSync3(join9(tmpDir, "gate-stdout.txt"), gate.stdout);
       if (gate.stderr)
-        writeFileSync3(join7(tmpDir, "gate-stderr.txt"), gate.stderr);
+        writeFileSync3(join9(tmpDir, "gate-stderr.txt"), gate.stderr);
     } catch {
     }
     if (gate.errored) {
@@ -1261,7 +1290,7 @@ async function main() {
     const watermarkUuid = (oldest.path.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
     const watermarkDate = oldest.lastMsg;
     const sourceSessions = usable.map((c) => (c.path.split("/").pop() ?? "").replace(/\.[^.]+$/, ""));
-    async function recordToDeeplake(result, verdict2) {
+    async function recordToDeeplake(result, verdict2, install = cfg.install) {
       const author = result.author ?? cfg.userName;
       const isCrossAuthorMerge = isCrossAuthorMergeVerdict({
         verdict: verdict2.verdict,
@@ -1282,7 +1311,7 @@ async function main() {
           project: cfg.project,
           projectKey: cfg.projectKey,
           localPath: result.path,
-          install: cfg.install,
+          install,
           sourceSessions,
           sourceAgent: cfg.agent,
           scope,
@@ -1300,6 +1329,13 @@ async function main() {
         wlog(`skills table insert failed (non-fatal): ${e.message}`);
       }
     }
+    const keepTarget = verdict.verdict === "KEEP" && verdict.name ? existing.mergeTargets[capSkillName(verdict.name)] : void 0;
+    if (keepTarget) {
+      wlog(`KEEP name matches existing skill ${verdict.name} \u2014 merging instead`);
+      verdict.verdict = "MERGE";
+      verdict.name = capSkillName(verdict.name);
+    }
+    const mergeTarget = verdict.verdict === "MERGE" && verdict.name ? existing.mergeTargets[verdict.name] : void 0;
     if (verdict.verdict === "KEEP" && verdict.name && verdict.body) {
       try {
         const result = writeNewSkill({
@@ -1323,7 +1359,8 @@ async function main() {
     } else if (verdict.verdict === "MERGE" && verdict.name && verdict.body) {
       try {
         const result = mergeSkill({
-          skillsRoot: resolveSkillsRoot(cfg.install, cfg.cwd),
+          skillsRoot: mergeTarget?.skillsRoot ?? resolveSkillsRoot(cfg.install, cfg.cwd),
+          dirName: mergeTarget?.dirName,
           name: verdict.name,
           description: verdict.description,
           body: verdict.body,
@@ -1333,7 +1370,7 @@ async function main() {
         });
         wlog(`merged into skill: ${result.path} (v${result.version})`);
         recordSkill(cfg.projectKey, verdict.name, watermarkUuid, watermarkDate);
-        await recordToDeeplake(result, verdict);
+        await recordToDeeplake(result, verdict, mergeTarget?.install);
       } catch (e) {
         if (/does not exist/i.test(e.message ?? "")) {
           wlog(`mergeSkill target missing \u2014 falling back to writeNewSkill: ${verdict.name}`);

@@ -76,13 +76,13 @@ function log(tag, msg) {
 }
 
 // dist/src/dir-config.js
-import { readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join3, resolve } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { dirname as dirname2, join as join4, resolve } from "node:path";
 
 // dist/src/config.js
-import { readFileSync, existsSync } from "node:fs";
-import { join as join2 } from "node:path";
-import { homedir as homedir2, userInfo } from "node:os";
+import { readFileSync as readFileSync2, existsSync } from "node:fs";
+import { join as join3 } from "node:path";
+import { homedir as homedir3, userInfo } from "node:os";
 
 // dist/src/utils/api-url.js
 var DEFAULT_API_URL = "http://127.0.0.1:8787";
@@ -106,14 +106,49 @@ function remoteRefusedMessage(apiUrl) {
   return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
 }
 
+// dist/src/commands/auth-creds.js
+import { readFileSync, writeFileSync, mkdirSync as mkdirSync2, unlinkSync, renameSync } from "node:fs";
+import { join as join2 } from "node:path";
+import { homedir as homedir2 } from "node:os";
+function configDir() {
+  return join2(homedir2(), ".deeplake");
+}
+function credsPath() {
+  return join2(configDir(), "credentials.json");
+}
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
+function loadCredentials(readFile = (p) => readFileSync(p, "utf-8")) {
+  try {
+    return JSON.parse(readFile(credsPath()));
+  } catch (err) {
+    if (err?.code === "ENOENT")
+      return null;
+    try {
+      return JSON.parse(readFile(credsPath()));
+    } catch {
+      return null;
+    }
+  }
+}
+
 // dist/src/config.js
 function loadConfig() {
-  const home = homedir2();
-  const credPath = join2(home, ".deeplake", "credentials.json");
+  const home = homedir3();
+  const credPath = join3(home, ".deeplake", "credentials.json");
   let creds = null;
   if (existsSync(credPath)) {
     try {
-      creds = JSON.parse(readFileSync(credPath, "utf-8"));
+      creds = JSON.parse(readFileSync2(credPath, "utf-8"));
     } catch {
       return null;
     }
@@ -135,7 +170,10 @@ function loadConfig() {
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
     apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
@@ -145,14 +183,11 @@ function loadConfig() {
     // override convention (memory_test / sessions_test → goals_test, etc.)
     // documented in CLAUDE.md.
     rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
+    // Goals (VFS path classifier maps
     //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
     // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
     goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
     // Per-file documentation kept fresh on code deltas. INSERT-only
     // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
     // Phase 1: written/read through the `hivemind docs` CLI + worker via the
@@ -161,7 +196,8 @@ function loadConfig() {
     // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
     docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
     codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join2(home, ".deeplake", "memory")
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join3(home, ".deeplake", "memory")
   };
 }
 
@@ -172,9 +208,9 @@ function findDirConfig(startDir, stopAt) {
   const boundary = stopAt ? resolve(stopAt) : null;
   for (; ; ) {
     for (const name of DIR_CONFIG_FILENAMES) {
-      const candidate = join3(dir, name);
+      const candidate = join4(dir, name);
       try {
-        const raw = parseDirConfig(readFileSync2(candidate, "utf-8"));
+        const raw = parseDirConfig(readFileSync3(candidate, "utf-8"));
         if (raw)
           return { path: candidate, raw };
       } catch {
@@ -215,12 +251,14 @@ function resolveDirConfig(base, cwd, envOverride) {
   if (!found)
     return { config: base, collect: true, found: null };
   const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
   const config = {
     ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
+    orgId,
     orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
   };
   return { config, collect: found.raw.collect !== false, found };
 }
@@ -333,17 +371,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -417,7 +444,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -482,9 +508,9 @@ function isMissingColumnError(message) {
 }
 
 // dist/src/notifications/queue.js
-import { readFileSync as readFileSync3, writeFileSync, mkdirSync as mkdirSync2, openSync, closeSync, unlinkSync, statSync } from "node:fs";
-import { join as join4, resolve as resolve3 } from "node:path";
-import { homedir as homedir3 } from "node:os";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, openSync, closeSync, unlinkSync as unlinkSync2, statSync } from "node:fs";
+import { join as join5, resolve as resolve3 } from "node:path";
+import { homedir as homedir4 } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // dist/src/utils/atomic-write.js
@@ -536,14 +562,14 @@ var LOCK_RETRY_MAX = 50;
 var LOCK_RETRY_BASE_MS = 5;
 var LOCK_STALE_MS = 5e3;
 function queuePath() {
-  return join4(homedir3(), ".deeplake", "notifications-queue.json");
+  return join5(homedir4(), ".deeplake", "notifications-queue.json");
 }
 function lockPath() {
   return `${queuePath()}.lock`;
 }
 function readQueue() {
   try {
-    const raw = readFileSync3(queuePath(), "utf-8");
+    const raw = readFileSync4(queuePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.queue)) {
       log2(`queue malformed \u2192 treating as empty`);
@@ -559,18 +585,18 @@ function _isQueuePathInsideHome(path3, home) {
 }
 function writeQueue(q) {
   const path3 = queuePath();
-  const home = resolve3(homedir3());
+  const home = resolve3(homedir4());
   if (!_isQueuePathInsideHome(path3, home)) {
     throw new Error(`notifications-queue write blocked: ${path3} is outside ${home}`);
   }
-  mkdirSync2(join4(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join5(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path3}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(q, null, 2), { mode: 384 });
+  writeFileSync2(tmp, JSON.stringify(q, null, 2), { mode: 384 });
   renameAtomic(tmp, path3);
 }
 async function withQueueLock(fn) {
   const path3 = lockPath();
-  mkdirSync2(join4(homedir3(), ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join5(homedir4(), ".deeplake"), { recursive: true, mode: 448 });
   let fd = null;
   for (let attempt = 0; attempt < LOCK_RETRY_MAX; attempt++) {
     try {
@@ -583,7 +609,7 @@ async function withQueueLock(fn) {
       try {
         const age = Date.now() - statSync(path3).mtimeMs;
         if (age > LOCK_STALE_MS) {
-          unlinkSync(path3);
+          unlinkSync2(path3);
           continue;
         }
       } catch {
@@ -604,7 +630,7 @@ async function withQueueLock(fn) {
     } catch {
     }
     try {
-      unlinkSync(path3);
+      unlinkSync2(path3);
     } catch {
     }
   }
@@ -623,30 +649,6 @@ async function enqueueNotification(n) {
     q.queue.push(n);
     writeQueue(q);
   });
-}
-
-// dist/src/commands/auth-creds.js
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, unlinkSync as unlinkSync2, renameSync } from "node:fs";
-import { join as join5 } from "node:path";
-import { homedir as homedir4 } from "node:os";
-function configDir() {
-  return join5(homedir4(), ".deeplake");
-}
-function credsPath() {
-  return join5(configDir(), "credentials.json");
-}
-function loadCredentials(readFile = (p) => readFileSync4(p, "utf-8")) {
-  try {
-    return JSON.parse(readFile(credsPath()));
-  } catch (err) {
-    if (err?.code === "ENOENT")
-      return null;
-    try {
-      return JSON.parse(readFile(credsPath()));
-    } catch {
-      return null;
-    }
-  }
 }
 
 // dist/src/deeplake-api.js
@@ -1170,27 +1172,6 @@ var DeeplakeApi = class {
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
   }
   /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log3(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log3(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
-  }
-  /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
    *
    * INSERT-only version-bumped (same write pattern as rules/skills): every
@@ -1227,9 +1208,20 @@ import { spawn as nodeSpawn } from "node:child_process";
 
 // dist/src/skillify/gate-runner.js
 import { existsSync as existsSync3 } from "node:fs";
-import { createRequire } from "node:module";
+
+// dist/src/hooks/wiki-worker-spawn.js
+import { realpathSync } from "node:fs";
+import { basename, dirname as dirname3, join as join9 } from "node:path";
+
+// dist/src/utils/resolve-cli-bin.js
+import { execFileSync } from "node:child_process";
 import { homedir as homedir6 } from "node:os";
 import { join as join8 } from "node:path";
+
+// dist/src/skillify/gate-runner.js
+import { createRequire } from "node:module";
+import { homedir as homedir7 } from "node:os";
+import { join as join10 } from "node:path";
 var requireForCp = createRequire(import.meta.url);
 var { execFileSync: runChildProcess } = requireForCp("node:child_process");
 var inheritedEnv = process;
@@ -1241,7 +1233,7 @@ function firstExistingPath(candidates) {
   return null;
 }
 function findAgentBin(agent) {
-  const home = homedir6();
+  const home = homedir7();
   switch (agent) {
     // /usr/bin/<name> is included in every candidate list — that's the
     // common Linux package-manager install path (apt, dnf, pacman). Old
@@ -1250,45 +1242,45 @@ function findAgentBin(agent) {
     // #170 caught the gap.
     case "claude_code":
       return firstExistingPath([
-        join8(home, ".claude", "local", "claude"),
+        join10(home, ".claude", "local", "claude"),
         "/usr/local/bin/claude",
         "/usr/bin/claude",
-        join8(home, ".npm-global", "bin", "claude"),
-        join8(home, ".local", "bin", "claude"),
+        join10(home, ".npm-global", "bin", "claude"),
+        join10(home, ".local", "bin", "claude"),
         "/opt/homebrew/bin/claude"
-      ]) ?? join8(home, ".claude", "local", "claude");
+      ]) ?? join10(home, ".claude", "local", "claude");
     case "codex":
       return firstExistingPath([
         "/usr/local/bin/codex",
         "/usr/bin/codex",
-        join8(home, ".npm-global", "bin", "codex"),
-        join8(home, ".local", "bin", "codex"),
+        join10(home, ".npm-global", "bin", "codex"),
+        join10(home, ".local", "bin", "codex"),
         "/opt/homebrew/bin/codex"
       ]) ?? "/usr/local/bin/codex";
     case "cursor":
       return firstExistingPath([
         "/usr/local/bin/cursor-agent",
         "/usr/bin/cursor-agent",
-        join8(home, ".npm-global", "bin", "cursor-agent"),
-        join8(home, ".local", "bin", "cursor-agent"),
+        join10(home, ".npm-global", "bin", "cursor-agent"),
+        join10(home, ".local", "bin", "cursor-agent"),
         "/opt/homebrew/bin/cursor-agent"
       ]) ?? "/usr/local/bin/cursor-agent";
     case "hermes":
       return firstExistingPath([
-        join8(home, ".local", "bin", "hermes"),
+        join10(home, ".local", "bin", "hermes"),
         "/usr/local/bin/hermes",
         "/usr/bin/hermes",
-        join8(home, ".npm-global", "bin", "hermes"),
+        join10(home, ".npm-global", "bin", "hermes"),
         "/opt/homebrew/bin/hermes"
-      ]) ?? join8(home, ".local", "bin", "hermes");
+      ]) ?? join10(home, ".local", "bin", "hermes");
     case "pi":
       return firstExistingPath([
-        join8(home, ".local", "bin", "pi"),
+        join10(home, ".local", "bin", "pi"),
         "/usr/local/bin/pi",
         "/usr/bin/pi",
-        join8(home, ".npm-global", "bin", "pi"),
+        join10(home, ".npm-global", "bin", "pi"),
         "/opt/homebrew/bin/pi"
-      ]) ?? join8(home, ".local", "bin", "pi");
+      ]) ?? join10(home, ".local", "bin", "pi");
   }
 }
 
@@ -2130,16 +2122,16 @@ function metaEntryFor(name, author, edits, now) {
 
 // dist/src/skillify/state.js
 import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, writeSync, mkdirSync as mkdirSync5, renameSync as renameSync3, rmdirSync, existsSync as existsSync5, lstatSync, unlinkSync as unlinkSync3, openSync as openSync2, closeSync as closeSync2 } from "node:fs";
-import { join as join10 } from "node:path";
+import { join as join12 } from "node:path";
 
 // dist/src/utils/repo-identity.js
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename, resolve as resolve4 } from "node:path";
+import { basename as basename2, resolve as resolve4 } from "node:path";
 
 // dist/src/skillify/legacy-migration.js
 import { existsSync as existsSync4, renameSync as renameSync2 } from "node:fs";
-import { dirname as dirname3, join as join9 } from "node:path";
+import { dirname as dirname4, join as join11 } from "node:path";
 var dlog = (msg) => log("skillify-migrate", msg);
 var attempted = false;
 function migrateLegacyStateDir() {
@@ -2149,7 +2141,7 @@ function migrateLegacyStateDir() {
     return;
   attempted = true;
   const current = getStateDir();
-  const legacy = join9(dirname3(current), "skilify");
+  const legacy = join11(dirname4(current), "skilify");
   if (!existsSync4(legacy))
     return;
   if (existsSync4(current))
@@ -2175,7 +2167,7 @@ var TRIGGER_THRESHOLD = (() => {
   return Number.isInteger(n) && n > 0 ? n : 20;
 })();
 function lockPath2(projectKey) {
-  return join10(getStateDir(), `${projectKey}.lock`);
+  return join12(getStateDir(), `${projectKey}.lock`);
 }
 function tryAcquireWorkerLock(projectKey, maxAgeMs = 10 * 60 * 1e3) {
   migrateLegacyStateDir();

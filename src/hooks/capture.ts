@@ -4,7 +4,7 @@
  * Capture hook — writes each session event as a separate row in the sessions table.
  * One INSERT per event, no concat, no race conditions.
  *
- * Used by: UserPromptSubmit, PostToolUse (async), Stop, SubagentStop
+ * Used by: UserPromptSubmit, PostToolUse / PostToolUseFailure (async), Stop, SubagentStop
  */
 
 import { readStdin } from "../utils/stdin.js";
@@ -39,6 +39,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { getInstalledVersion } from "../utils/version-check.js";
 import { entrypointPassesOnlyCliGate } from "./shared/capture-gate.js";
+import { maybeRefreshRecallCache } from "../recall/sync-trigger.js";
+import { spawnDetachedNodeWorker } from "../utils/spawn-detached.js";
+import { maybeSpawnCaptureRecovery } from "../capture-recovery/trigger.js";
 const log = (msg: string) => _log("capture", msg);
 
 // Embed at most this much of a transcript line. A very large tool result takes
@@ -78,6 +81,8 @@ interface HookInput {
   tool_input?: Record<string, unknown>;
   tool_response?: Record<string, unknown>;
   tool_use_id?: string;
+  // PostToolUseFailure — no tool_response; the failure text is in `error`.
+  error?: unknown;
   // Stop / SubagentStop
   last_assistant_message?: string;
   stop_hook_active?: boolean;
@@ -95,6 +100,20 @@ async function main(): Promise<void> {
   // configured org/workspace otherwise.
   const config = resolveCaptureConfig(input.cwd ?? process.cwd(), log);
   if (!config) return;
+
+  // Long-running sessions never hit SessionStart again, so refresh the local
+  // proactive-recall cache from here once it is older than the sync interval
+  // (teammates' summaries keep changing during the day). Throttled to a stat
+  // per event; the detached worker does the read-only, incremental pull.
+  if (process.env.HIVEMIND_WIKI_WORKER !== "1") {
+    maybeRefreshRecallCache(
+      { orgId: config.orgId, workspaceId: config.workspaceId, table: config.tableName },
+      input.cwd ?? process.cwd(), __bundleDir, spawnDetachedNodeWorker,
+    );
+    // Another session's capture may have died (its plugin version removed)
+    // while it keeps running; recover it without waiting for a new session.
+    maybeSpawnCaptureRecovery(__bundleDir, input.session_id ?? "", spawnDetachedNodeWorker);
+  }
 
   // Self-heal the owner record for sessions that were already open before this
   // shipped (SessionStart only records it for new sessions). One /proc walk on
@@ -138,7 +157,11 @@ async function main(): Promise<void> {
       tool_name: input.tool_name,
       tool_use_id: input.tool_use_id,
       tool_input: JSON.stringify(input.tool_input),
-      tool_response: JSON.stringify(input.tool_response),
+      // A failed call has no tool_response; keep its error text in the same
+      // column so the wiki worker (and its "Errors & Fixes" section) sees it.
+      tool_response: JSON.stringify(
+        input.tool_response ?? (input.error !== undefined ? { error: input.error } : undefined),
+      ),
     };
   } else if (input.last_assistant_message !== undefined) {
     log(`assistant session=${input.session_id}`);
@@ -237,15 +260,6 @@ async function main(): Promise<void> {
   // every periodic / session-end summary trigger. Best-effort; DB stays the
   // source of truth. Only reached after a successful INSERT above.
   appendSessionEvent(input.session_id, line);
-
-  // Commit-driven KPI auto-extract is disabled for now — the
-  // fire-and-forget sub-agent spawned per `git commit` (see
-  // src/hooks/commit-kpi-extract.ts) consumed a high amount of tokens
-  // on the user's claude/codex plan (every commit triggered a full
-  // goal/KPI scan + reasoning pass over the diff). The module is
-  // kept on disk for future re-wiring once we add: sha-dedup,
-  // empty-goals prefilter, debounce, and a hard timeout. Re-enable
-  // by restoring the import + try block here.
 
   maybeTriggerPeriodicSummary(input.session_id, input.cwd ?? "", config);
 

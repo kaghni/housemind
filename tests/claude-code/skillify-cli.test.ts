@@ -14,6 +14,9 @@ import { join } from "node:path";
 vi.mock("../../src/config.js", () => ({
   loadConfig: vi.fn(),
 }));
+// Rows a test adds to every SELECT answer (the dedupe tests feed the org table this way).
+const tableRows = vi.hoisted(() => ({ extra: [] as Record<string, unknown>[] }));
+
 vi.mock("../../src/deeplake-api.js", () => ({
   DeeplakeApi: class {
     async query(_sql: string) {
@@ -23,7 +26,7 @@ vi.mock("../../src/deeplake-api.js", () => ({
         scope: "me", author: "alice", description: "d",
         trigger_text: "", source_sessions: "[]", install: "global",
         created_at: "2026-01-01", updated_at: "2026-01-01",
-      }];
+      }, ...tableRows.extra];
     }
   },
 }));
@@ -31,6 +34,7 @@ vi.mock("../../src/deeplake-api.js", () => ({
 import { runSkillifyCommand } from "../../src/commands/skillify.js";
 import { setFakeHome, clearFakeHome } from "../shared/fake-home.js";
 import { loadConfig } from "../../src/config.js";
+import { recordPull } from "../../src/skillify/manifest.js";
 const loadConfigMock = loadConfig as unknown as ReturnType<typeof vi.fn>;
 
 const VALID_CONFIG = {
@@ -285,6 +289,52 @@ describe("pull", () => {
     expect(logged.join("\n")).toMatch(/skill='fake-skill'/);
   });
 
+  describe("agent fan-out line", () => {
+    let fanHome: string;
+    beforeEach(() => {
+      fanHome = mkdtempSync(join(tmpdir(), "skillify-cli-fanout-home-"));
+      setFakeHome(fanHome);
+    });
+    afterEach(() => {
+      clearFakeHome();
+      try { rmSync(fanHome, { recursive: true, force: true }); } catch { /* nothing */ }
+    });
+
+    it("global --dry-run names the Codex skills root when codex is installed", async () => {
+      mkdirSync(join(fanHome, ".codex"), { recursive: true });
+      runSkillifyCommand(["pull", "--all-users", "--to", "global", "--dry-run"]);
+      await new Promise(r => setImmediate(r));
+      expect(logged.join("\n")).toContain(`Would link: ${join(fanHome, ".agents", "skills")} (Codex)`);
+    });
+
+    it("global pull names every detected agent root", async () => {
+      mkdirSync(join(fanHome, ".codex"), { recursive: true });
+      mkdirSync(join(fanHome, ".hermes"), { recursive: true });
+      runSkillifyCommand(["pull", "--dry-run"]);
+      await new Promise(r => setImmediate(r));
+      const out = logged.join("\n");
+      expect(out).toContain(`${join(fanHome, ".agents", "skills")} (Codex)`);
+      expect(out).toContain(`${join(fanHome, ".hermes", "skills")} (Hermes)`);
+    });
+
+    it("global pull says no other agent was found", async () => {
+      runSkillifyCommand(["pull", "--dry-run"]);
+      await new Promise(r => setImmediate(r));
+      expect(logged.join("\n")).toMatch(/Would link: none \(no Codex, Hermes or pi install found\)/);
+    });
+
+    it("project pull prints no fan-out line", async () => {
+      mkdirSync(join(fanHome, ".codex"), { recursive: true });
+      const dir = mkdtempSync(join(tmpdir(), "skillify-cli-fanout-proj-"));
+      process.chdir(dir);
+      runSkillifyCommand(["pull", "--to", "project", "--dry-run"]);
+      await new Promise(r => setImmediate(r));
+      expect(logged.join("\n")).not.toMatch(/^(Linked|Would link):/m);
+      process.chdir(originalCwd);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+  });
+
   // Note: validation errors inside pullSkills (e.g. --to weird, --user
   // without value) call process.exit() asynchronously inside a fire-
   // and-forget promise, so they can't be caught from a sync test.
@@ -376,6 +426,83 @@ describe("push", () => {
 });
 
 // ── unpull ────────────────────────────────────────────────────────────────
+
+describe("dedupe", () => {
+  let dedupeHome: string;
+  beforeEach(() => {
+    dedupeHome = mkdtempSync(join(tmpdir(), "skillify-cli-dedupe-home-"));
+    setFakeHome(dedupeHome);
+  });
+  afterEach(() => {
+    clearFakeHome();
+    tableRows.extra.length = 0;
+    try { rmSync(dedupeHome, { recursive: true, force: true }); } catch { /* nothing */ }
+  });
+
+  function writeDedupeFixture(): string {
+    const root = join(dedupeHome, ".claude", "skills");
+    for (const dir of ["deploy", "deploy--tester"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, dir, "SKILL.md"), "---\nname: deploy\nauthor: tester\nversion: 2\n---\n\nbody\n");
+    }
+    recordPull({
+      dirName: "deploy--tester", name: "deploy", author: "tester", projectKey: "pk", remoteVersion: 2,
+      install: "global", installRoot: root, pulledAt: "2026", symlinks: [],
+    });
+    return root;
+  }
+
+  it("--dry-run lists the caller's own <name>--<me> copy and keeps it on disk", async () => {
+    const root = writeDedupeFixture();
+    runSkillifyCommand(["dedupe", "--dry-run"]);
+    await new Promise(r => setImmediate(r));
+    const out = logged.join("\n");
+    expect(out).toMatch(/→ would remove\s+deploy--tester/);
+    expect(out).toMatch(/Result: 1 to fix, 0 kept\./);
+    expect(existsSync(join(root, "deploy--tester"))).toBe(true);
+  });
+
+  function tableRow(author: string, version: number): Record<string, unknown> {
+    return {
+      name: "deploy", project: "p", project_key: "pk", body: `${author} body`, version, source_agent: "x",
+      scope: "me", author, contributors: JSON.stringify([author]), description: "d", trigger_text: "",
+      source_sessions: "[]", install: "global", created_at: "2026-01-01", updated_at: "2026-01-01",
+    };
+  }
+
+  it("--dry-run lists a same-name skill of two authors in the org table as a merge, with no local skill at all", async () => {
+    tableRows.extra.push(tableRow("tester", 2), tableRow("bob", 1));
+    runSkillifyCommand(["dedupe", "--dry-run"]);
+    await new Promise(r => setImmediate(r));
+    const out = logged.join("\n");
+    expect(out).toMatch(/Org table:\s+skills \(workspace ws\)/);
+    expect(out).toMatch(/→ would merge\s+deploy\s+\(authors bob, tester -> tester v3 · no local copy\)/);
+    expect(out).toMatch(/Result: 1 to fix, 0 kept\./);
+    expect(existsSync(join(dedupeHome, ".claude", "skills"))).toBe(false);
+  });
+
+  it("--dry-run lists a same-name skill of another author as a merge; --no-merge does not", async () => {
+    const root = writeDedupeFixture();
+    mkdirSync(join(root, "deploy--bob"), { recursive: true });
+    writeFileSync(join(root, "deploy--bob", "SKILL.md"), "---\nname: deploy\nauthor: bob\nversion: 1\n---\n\nbob body\n");
+    recordPull({
+      dirName: "deploy--bob", name: "deploy", author: "bob", projectKey: "pk", remoteVersion: 1,
+      install: "global", installRoot: root, pulledAt: "2026", symlinks: [],
+    });
+    tableRows.extra.push(tableRow("tester", 2), tableRow("bob", 1));
+    runSkillifyCommand(["dedupe", "--dry-run"]);
+    await new Promise(r => setImmediate(r));
+    expect(logged.join("\n")).toMatch(/→ would merge\s+deploy\s+\(authors bob, tester -> tester v3 · local copy updated\)/);
+    expect(logged.join("\n")).toMatch(/Result: 2 to fix, 0 kept\./);
+
+    logged.length = 0;
+    runSkillifyCommand(["dedupe", "--dry-run", "--no-merge"]);
+    await new Promise(r => setImmediate(r));
+    expect(logged.join("\n")).not.toMatch(/would merge/);
+    expect(logged.join("\n")).toMatch(/Result: 1 to fix, 0 kept\./);
+    expect(existsSync(join(root, "deploy--bob"))).toBe(true);
+  });
+});
 
 describe("unpull", () => {
   // Each test runs under a fresh HOME so the manifest writes by

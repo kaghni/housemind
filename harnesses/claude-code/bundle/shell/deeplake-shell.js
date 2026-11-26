@@ -66811,9 +66811,9 @@ function Bi3(e6) {
 }
 
 // dist/src/config.js
-import { readFileSync, existsSync as existsSync2 } from "node:fs";
-import { join as join4 } from "node:path";
-import { homedir, userInfo } from "node:os";
+import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:fs";
+import { join as join5 } from "node:path";
+import { homedir as homedir2, userInfo } from "node:os";
 
 // dist/src/utils/api-url.js
 var DEFAULT_API_URL = "http://127.0.0.1:8787";
@@ -66837,14 +66837,49 @@ function remoteRefusedMessage(apiUrl) {
   return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
 }
 
+// dist/src/commands/auth-creds.js
+import { readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
+import { join as join4 } from "node:path";
+import { homedir } from "node:os";
+function configDir() {
+  return join4(homedir(), ".deeplake");
+}
+function credsPath() {
+  return join4(configDir(), "credentials.json");
+}
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
+function loadCredentials(readFile = (p22) => readFileSync(p22, "utf-8")) {
+  try {
+    return JSON.parse(readFile(credsPath()));
+  } catch (err) {
+    if (err?.code === "ENOENT")
+      return null;
+    try {
+      return JSON.parse(readFile(credsPath()));
+    } catch {
+      return null;
+    }
+  }
+}
+
 // dist/src/config.js
 function loadConfig() {
-  const home = homedir();
-  const credPath = join4(home, ".deeplake", "credentials.json");
+  const home = homedir2();
+  const credPath = join5(home, ".deeplake", "credentials.json");
   let creds = null;
   if (existsSync2(credPath)) {
     try {
-      creds = JSON.parse(readFileSync(credPath, "utf-8"));
+      creds = JSON.parse(readFileSync2(credPath, "utf-8"));
     } catch {
       return null;
     }
@@ -66866,7 +66901,10 @@ function loadConfig() {
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
     apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
@@ -66876,14 +66914,11 @@ function loadConfig() {
     // override convention (memory_test / sessions_test → goals_test, etc.)
     // documented in CLAUDE.md.
     rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
+    // Goals (VFS path classifier maps
     //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
     // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
     goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
     // Per-file documentation kept fresh on code deltas. INSERT-only
     // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
     // Phase 1: written/read through the `hivemind docs` CLI + worker via the
@@ -66892,22 +66927,23 @@ function loadConfig() {
     // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
     docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
     codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join4(home, ".deeplake", "memory")
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join5(home, ".deeplake", "memory")
   };
 }
 
 // dist/src/dir-config.js
-import { readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname4, join as join5, resolve as resolve5 } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { dirname as dirname4, join as join6, resolve as resolve5 } from "node:path";
 var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
 function findDirConfig(startDir, stopAt) {
   let dir = resolve5(startDir);
   const boundary = stopAt ? resolve5(stopAt) : null;
   for (; ; ) {
     for (const name of DIR_CONFIG_FILENAMES) {
-      const candidate = join5(dir, name);
+      const candidate = join6(dir, name);
       try {
-        const raw = parseDirConfig(readFileSync2(candidate, "utf-8"));
+        const raw = parseDirConfig(readFileSync3(candidate, "utf-8"));
         if (raw)
           return { path: candidate, raw };
       } catch {
@@ -66948,12 +66984,14 @@ function resolveDirConfig(base, cwd, envOverride) {
   if (!found)
     return { config: base, collect: true, found: null };
   const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
   const config = {
     ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
+    orgId,
     orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
   };
   return { config, collect: found.raw.collect !== false, found };
 }
@@ -66962,10 +67000,10 @@ function resolveDirConfig(base, cwd, envOverride) {
 import { randomUUID } from "node:crypto";
 
 // dist/src/utils/debug.js
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname as dirname5, join as join6 } from "node:path";
-import { homedir as homedir2 } from "node:os";
-var LOG = join6(homedir2(), ".deeplake", "hook-debug.log");
+import { appendFileSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { dirname as dirname5, join as join7 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+var LOG = join7(homedir3(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -66973,7 +67011,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync(dirname5(LOG), { recursive: true });
+    mkdirSync2(dirname5(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -67082,17 +67120,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -67166,7 +67193,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -67215,9 +67241,9 @@ async function healMissingColumns(args) {
 }
 
 // dist/src/notifications/queue.js
-import { readFileSync as readFileSync3, writeFileSync, mkdirSync as mkdirSync2, openSync, closeSync, unlinkSync, statSync as statSync2 } from "node:fs";
-import { join as join7, resolve as resolve7 } from "node:path";
-import { homedir as homedir3 } from "node:os";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, openSync, closeSync, unlinkSync as unlinkSync2, statSync as statSync2 } from "node:fs";
+import { join as join8, resolve as resolve7 } from "node:path";
+import { homedir as homedir4 } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // dist/src/utils/atomic-write.js
@@ -67269,14 +67295,14 @@ var LOCK_RETRY_MAX = 50;
 var LOCK_RETRY_BASE_MS = 5;
 var LOCK_STALE_MS = 5e3;
 function queuePath() {
-  return join7(homedir3(), ".deeplake", "notifications-queue.json");
+  return join8(homedir4(), ".deeplake", "notifications-queue.json");
 }
 function lockPath() {
   return `${queuePath()}.lock`;
 }
 function readQueue() {
   try {
-    const raw = readFileSync3(queuePath(), "utf-8");
+    const raw = readFileSync4(queuePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.queue)) {
       log2(`queue malformed \u2192 treating as empty`);
@@ -67292,18 +67318,18 @@ function _isQueuePathInsideHome(path2, home) {
 }
 function writeQueue(q17) {
   const path2 = queuePath();
-  const home = resolve7(homedir3());
+  const home = resolve7(homedir4());
   if (!_isQueuePathInsideHome(path2, home)) {
     throw new Error(`notifications-queue write blocked: ${path2} is outside ${home}`);
   }
-  mkdirSync2(join7(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join8(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path2}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(q17, null, 2), { mode: 384 });
+  writeFileSync2(tmp, JSON.stringify(q17, null, 2), { mode: 384 });
   renameAtomic(tmp, path2);
 }
 async function withQueueLock(fn4) {
   const path2 = lockPath();
-  mkdirSync2(join7(homedir3(), ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join8(homedir4(), ".deeplake"), { recursive: true, mode: 448 });
   let fd = null;
   for (let attempt = 0; attempt < LOCK_RETRY_MAX; attempt++) {
     try {
@@ -67316,7 +67342,7 @@ async function withQueueLock(fn4) {
       try {
         const age = Date.now() - statSync2(path2).mtimeMs;
         if (age > LOCK_STALE_MS) {
-          unlinkSync(path2);
+          unlinkSync2(path2);
           continue;
         }
       } catch {
@@ -67337,7 +67363,7 @@ async function withQueueLock(fn4) {
     } catch {
     }
     try {
-      unlinkSync(path2);
+      unlinkSync2(path2);
     } catch {
     }
   }
@@ -67356,30 +67382,6 @@ async function enqueueNotification(n24) {
     q17.queue.push(n24);
     writeQueue(q17);
   });
-}
-
-// dist/src/commands/auth-creds.js
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, unlinkSync as unlinkSync2, renameSync } from "node:fs";
-import { join as join8 } from "node:path";
-import { homedir as homedir4 } from "node:os";
-function configDir() {
-  return join8(homedir4(), ".deeplake");
-}
-function credsPath() {
-  return join8(configDir(), "credentials.json");
-}
-function loadCredentials(readFile = (p22) => readFileSync4(p22, "utf-8")) {
-  try {
-    return JSON.parse(readFile(credsPath()));
-  } catch (err) {
-    if (err?.code === "ENOENT")
-      return null;
-    try {
-      return JSON.parse(readFile(credsPath()));
-    } catch {
-      return null;
-    }
-  }
 }
 
 // dist/src/deeplake-api.js
@@ -67901,27 +67903,6 @@ var DeeplakeApi = class {
     await this.healSchema(safe, GOALS_COLUMNS);
     await this.ensureLookupIndex(safe, "goal_id_version", `("goal_id", "version")`);
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
-  }
-  /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log3(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log3(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
   }
   /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
@@ -69100,12 +69081,6 @@ function classifyPath(p22) {
     }
     return "memory";
   }
-  if (segs[0] === "kpi") {
-    if (segs.length === 3 && segs[2].endsWith(".md")) {
-      return "kpi";
-    }
-    return "memory";
-  }
   return "memory";
 }
 function decomposeGoalPath(p22) {
@@ -69127,25 +69102,8 @@ function decomposeGoalPath(p22) {
     goal_id: filename.slice(0, -".md".length)
   };
 }
-function decomposeKpiPath(p22) {
-  const segs = segmentsUnderMemory(p22);
-  if (!segs || segs.length !== 3 || segs[0] !== "kpi") {
-    throw new Error(`Not a kpi path: ${p22}`);
-  }
-  const filename = segs[2];
-  if (!filename.endsWith(".md")) {
-    throw new Error(`KPI path must end with .md: ${p22}`);
-  }
-  return {
-    goal_id: segs[1],
-    kpi_id: filename.slice(0, -".md".length)
-  };
-}
 function composeGoalPath(parts) {
   return `/goal/${parts.owner}/${parts.status}/${parts.goal_id}.md`;
-}
-function composeKpiPath(parts) {
-  return `/kpi/${parts.goal_id}/${parts.kpi_id}.md`;
 }
 
 // dist/src/graph/vfs-handler.js
@@ -70944,9 +70902,8 @@ var DeeplakeFs = class _DeeplakeFs {
   // Path-routed structured tables. When non-null, the VFS classifies
   // each path (see ./goal-paths.ts) and dispatches reads/writes to
   // the right table instead of the generic memory table. Null means
-  // the goal/kpi routing is disabled (test or legacy configurations).
+  // the goal routing is disabled (test or legacy configurations).
   goalsTable = null;
-  kpisTable = null;
   // Per-file docs table, for /docs/ VFS reads + docs/find search. Null = off.
   docsTable = null;
   /** Project scope for docs reads on shared tables (legacy '' rows included). */
@@ -70965,19 +70922,12 @@ var DeeplakeFs = class _DeeplakeFs {
     const fs3 = new _DeeplakeFs(client, table, mount);
     fs3.sessionsTable = sessionsTable ?? null;
     fs3.goalsTable = extra?.goalsTable ?? null;
-    fs3.kpisTable = extra?.kpisTable ?? null;
     fs3.docsTable = extra?.docsTable ?? null;
     fs3.docsProject = extra?.docsProject ?? null;
     await client.ensureTable();
     if (fs3.goalsTable) {
       try {
         await client.ensureGoalsTable(fs3.goalsTable);
-      } catch {
-      }
-    }
-    if (fs3.kpisTable) {
-      try {
-        await client.ensureKpisTable(fs3.kpisTable);
       } catch {
       }
     }
@@ -70989,7 +70939,7 @@ var DeeplakeFs = class _DeeplakeFs {
         for (const row of rows) {
           const p22 = row["path"];
           const kind = classifyPath(p22);
-          if (kind === "goal" && fs3.goalsTable || kind === "kpi" && fs3.kpisTable) {
+          if (kind === "goal" && fs3.goalsTable) {
             continue;
           }
           fs3.files.set(p22, null);
@@ -71059,32 +71009,7 @@ var DeeplakeFs = class _DeeplakeFs {
       } catch {
       }
     })() : Promise.resolve();
-    const kpisBootstrap = fs3.kpisTable ? (async () => {
-      try {
-        const kpiRows = await client.query(
-          // One row per (goal_id, kpi_id) (UPDATE-or-INSERT model).
-          `SELECT goal_id, kpi_id, content, created_at FROM "${fs3.kpisTable}" ORDER BY created_at DESC`
-        );
-        for (const row of kpiRows) {
-          const goal_id = String(row["goal_id"] ?? "");
-          const kpi_id = String(row["kpi_id"] ?? "");
-          if (!goal_id || !kpi_id)
-            continue;
-          const p22 = composeKpiPath({ goal_id, kpi_id });
-          const content = String(row["content"] ?? "");
-          fs3.files.set(p22, Buffer.from(content, "utf-8"));
-          fs3.meta.set(p22, {
-            size: Buffer.byteLength(content, "utf-8"),
-            mime: "text/markdown",
-            mtime: /* @__PURE__ */ new Date()
-          });
-          fs3.addToTree(p22);
-          fs3.flushed.add(p22);
-        }
-      } catch {
-      }
-    })() : Promise.resolve();
-    await Promise.all([memoryBootstrap, sessionsBootstrap, goalsBootstrap, kpisBootstrap]);
+    await Promise.all([memoryBootstrap, sessionsBootstrap, goalsBootstrap]);
     return fs3;
   }
   // ── tree management ───────────────────────────────────────────────────────
@@ -71158,10 +71083,6 @@ var DeeplakeFs = class _DeeplakeFs {
       await this.upsertGoalRow(r10);
       return;
     }
-    if (kind === "kpi" && this.kpisTable) {
-      await this.upsertKpiRow(r10);
-      return;
-    }
     const text = sqlStr(r10.contentText);
     const p22 = sqlStr(r10.path);
     const fname = sqlStr(r10.filename);
@@ -71214,29 +71135,6 @@ var DeeplakeFs = class _DeeplakeFs {
     } else {
       const id = randomUUID3();
       await this.client.query(`INSERT INTO "${safe}" (id, goal_id, owner, status, content, version, created_at, updated_at, agent, plugin_version) VALUES ('${id}', '${sqlStr(parts.goal_id)}', '${sqlStr(parts.owner)}', '${sqlStr(parts.status)}', E'${sqlStr(r10.contentText)}', 1, '${sqlStr(createdAt)}', '${sqlStr(updatedAt)}', 'manual', '')`);
-    }
-    this.flushed.add(r10.path);
-  }
-  /**
-   * UPDATE-or-INSERT for a KPI row, keyed by (goal_id, kpi_id).
-   * Same trade-off as upsertGoalRow — one row per KPI forever,
-   * no version proliferation. Progress bumps (Edit on the `current:`
-   * line) and any other content edits mutate the same row in place.
-   */
-  async upsertKpiRow(r10) {
-    if (!this.kpisTable)
-      throw new Error("kpisTable not configured");
-    const parts = decomposeKpiPath(r10.path);
-    const safe = this.kpisTable;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const createdAt = r10.creationDate ?? now;
-    const updatedAt = r10.lastUpdateDate ?? createdAt;
-    const existing = await this.client.query(`SELECT id FROM "${safe}" WHERE goal_id = '${sqlStr(parts.goal_id)}' AND kpi_id = '${sqlStr(parts.kpi_id)}' LIMIT 1`);
-    if (existing.length > 0) {
-      await this.client.query(`UPDATE "${safe}" SET content = E'${sqlStr(r10.contentText)}', updated_at = '${sqlStr(updatedAt)}' WHERE goal_id = '${sqlStr(parts.goal_id)}' AND kpi_id = '${sqlStr(parts.kpi_id)}'`);
-    } else {
-      const id = randomUUID3();
-      await this.client.query(`INSERT INTO "${safe}" (id, goal_id, kpi_id, content, version, created_at, updated_at, agent, plugin_version) VALUES ('${id}', '${sqlStr(parts.goal_id)}', '${sqlStr(parts.kpi_id)}', E'${sqlStr(r10.contentText)}', 1, '${sqlStr(createdAt)}', '${sqlStr(updatedAt)}', 'manual', '')`);
     }
     this.flushed.add(r10.path);
   }
@@ -72946,7 +72844,6 @@ async function main() {
   const table = process.env["HIVEMIND_TABLE"] ?? "memory";
   const sessionsTable = process.env["HIVEMIND_SESSIONS_TABLE"] ?? "sessions";
   const goalsTable = process.env["HIVEMIND_GOALS_TABLE"] ?? config.goalsTableName;
-  const kpisTable = process.env["HIVEMIND_KPIS_TABLE"] ?? config.kpisTableName;
   const docsTable = process.env["HIVEMIND_DOCS_TABLE"] ?? config.docsTableName;
   const mount = process.env["HIVEMIND_MOUNT"] ?? "/";
   const client = new DeeplakeApi(config.token, config.apiUrl, config.orgId, config.workspaceId, table);
@@ -72954,7 +72851,7 @@ async function main() {
     process.stderr.write(`Connecting to deeplake://${config.workspaceId}/${table} ...
 `);
   }
-  const fs3 = await DeeplakeFs.create(client, table, mount, sessionsTable, { goalsTable, kpisTable, docsTable, docsProject: deriveProjectKey(process.cwd()).key });
+  const fs3 = await DeeplakeFs.create(client, table, mount, sessionsTable, { goalsTable, docsTable, docsProject: deriveProjectKey(process.cwd()).key });
   if (!isOneShot) {
     const fileCount = fs3.getAllPaths().filter((p22) => !!p22).length;
     process.stderr.write(`Ready. ${fileCount} files loaded.

@@ -34,8 +34,8 @@
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bundle/recall.js\"",
-            "timeout": 2
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bundle/recall-on-prompt.js\"",
+            "timeout": 3
           }
         ]
       }
@@ -59,6 +59,16 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bundle/capture.js\"",
             "timeout": 15,
             "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bundle/recall-on-failure.js\"",
+            "timeout": 3
           }
         ]
       }

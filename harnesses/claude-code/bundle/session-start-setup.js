@@ -54,8 +54,8 @@ var init_index_marker_store = __esm({
 
 // dist/src/hooks/session-start-setup.js
 import { fileURLToPath } from "node:url";
-import { dirname as dirname4, join as join15 } from "node:path";
-import { homedir as homedir10 } from "node:os";
+import { dirname as dirname4, join as join17 } from "node:path";
+import { homedir as homedir12 } from "node:os";
 
 // dist/src/utils/client-header.js
 var DEEPLAKE_CLIENT_HEADER = "X-Deeplake-Client";
@@ -87,6 +87,17 @@ function configDir() {
 }
 function credsPath() {
   return join3(configDir(), "credentials.json");
+}
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
 }
 function loadCredentials(readFile = (p) => readFileSync2(p, "utf-8")) {
   try {
@@ -178,7 +189,10 @@ function loadConfig() {
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
     apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
@@ -188,14 +202,11 @@ function loadConfig() {
     // override convention (memory_test / sessions_test → goals_test, etc.)
     // documented in CLAUDE.md.
     rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
+    // Goals (VFS path classifier maps
     //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
     // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
     goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
     // Per-file documentation kept fresh on code deltas. INSERT-only
     // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
     // Phase 1: written/read through the `hivemind docs` CLI + worker via the
@@ -204,6 +215,7 @@ function loadConfig() {
     // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
     docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
     codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
+    workspaceAliases: creds?.workspaceAliases,
     memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join4(home, ".deeplake", "memory")
   };
 }
@@ -258,14 +270,19 @@ function resolveDirConfig(base, cwd, envOverride) {
   if (!found)
     return { config: base, collect: true, found: null };
   const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
   const config = {
     ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
+    orgId,
     orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
   };
   return { config, collect: found.raw.collect !== false, found };
+}
+function isHivemindEnabled(cwd) {
+  return findDirConfig(cwd)?.raw.collect !== false;
 }
 function loadRoutedConfig(cwd = process.cwd()) {
   const base = loadConfig();
@@ -389,17 +406,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -473,7 +479,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -1186,27 +1191,6 @@ var DeeplakeApi = class {
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
   }
   /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log3(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log3(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
-  }
-  /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
    *
    * INSERT-only version-bumped (same write pattern as rules/skills): every
@@ -1800,8 +1784,21 @@ function embeddingsDisabled() {
 
 // dist/src/hooks/shared/autoupdate.js
 import { spawn as spawn3 } from "node:child_process";
+
+// dist/src/utils/resolve-cli-bin.js
+import { execFileSync } from "node:child_process";
+import { homedir as homedir10 } from "node:os";
+import { join as join14 } from "node:path";
+function binNeedsShell(bin) {
+  return process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+}
+function shellFile(bin) {
+  return binNeedsShell(bin) ? `"${bin}"` : bin;
+}
+
+// dist/src/hooks/shared/autoupdate.js
 import { existsSync as existsSync5 } from "node:fs";
-import { delimiter as delimiter2, join as join14 } from "node:path";
+import { delimiter as delimiter2, join as join15 } from "node:path";
 var log5 = (msg) => log("autoupdate", msg);
 function isCodexManagedInstall(bundleDir, env = process.env) {
   if (!bundleDir)
@@ -1818,14 +1815,17 @@ function isCodexManagedInstall(bundleDir, env = process.env) {
   return false;
 }
 var defaultSpawn = (cmd, args) => {
-  const child = spawn3(cmd, args, {
+  const needsShell = binNeedsShell(cmd);
+  const child = spawn3(needsShell ? shellFile(cmd) : cmd, args, {
     detached: true,
     stdio: "ignore",
     // SW_HIDE: libuv applies it alongside detached. No-op on POSIX.
-    windowsHide: true
+    windowsHide: true,
+    shell: needsShell
   });
   child.unref();
-  child.on("error", () => {
+  child.on("error", (err) => {
+    log5(`autoupdate spawn failed: ${err.message}`);
   });
   return { pid: child.pid };
 };
@@ -1835,7 +1835,7 @@ function findHivemindOnPath() {
   const candidates = process.platform === "win32" ? ["hivemind.cmd", "hivemind.exe", "hivemind.bat", "hivemind"] : ["hivemind"];
   for (const dir of dirs) {
     for (const name of candidates) {
-      const candidate = join14(dir, name);
+      const candidate = join15(dir, name);
       if (existsSync5(candidate))
         return candidate;
     }
@@ -1894,20 +1894,59 @@ function spawnDetachedNodeWorker(workerPath, args = [], deps = {}) {
   }
 }
 
+// dist/src/capture-recovery/trigger.js
+import { mkdirSync as mkdirSync9, statSync as statSync3, writeFileSync as writeFileSync6 } from "node:fs";
+import { homedir as homedir11 } from "node:os";
+import { join as join16 } from "node:path";
+var RECOVERY_INTERVAL_MS = 30 * 6e4;
+function recoveryStateDir() {
+  return process.env.HIVEMIND_CAPTURE_RECOVERY_STATE_DIR ?? join16(homedir11(), ".deeplake", "state", "capture-recovery");
+}
+function captureRecoveryDisabled(env = process.env) {
+  return env.HIVEMIND_CAPTURE_RECOVERY === "false" || env.HIVEMIND_CAPTURE === "false";
+}
+function maybeSpawnCaptureRecovery(bundleDir, currentSessionId, spawnWorker, opts = {}) {
+  try {
+    if (captureRecoveryDisabled())
+      return false;
+    const dir = opts.stateDir ?? recoveryStateDir();
+    const marker = join16(dir, "last-run");
+    const now = opts.now ?? Date.now();
+    const interval = opts.intervalMs ?? RECOVERY_INTERVAL_MS;
+    if (interval > 0) {
+      try {
+        if (now - statSync3(marker).mtimeMs < interval)
+          return false;
+      } catch {
+      }
+    }
+    mkdirSync9(dir, { recursive: true });
+    writeFileSync6(marker, String(now));
+    spawnWorker(join16(bundleDir, "capture-recovery-worker.js"), [currentSessionId]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // dist/src/hooks/session-start-setup.js
 var log6 = (msg) => log("session-setup", msg);
 var __bundleDir = dirname4(fileURLToPath(import.meta.url));
-var { log: wikiLog } = makeWikiLogger(join15(homedir10(), ".claude", "hooks"));
+var { log: wikiLog } = makeWikiLogger(join17(homedir12(), ".claude", "hooks"));
 async function main() {
   if (process.env.HIVEMIND_WIKI_WORKER === "1")
     return;
   const input = await readStdin();
-  spawnDetachedNodeWorker(join15(__bundleDir, "graph-deps-worker.js"));
+  if (!isHivemindEnabled(input.cwd ?? process.cwd()))
+    return;
+  spawnDetachedNodeWorker(join17(__bundleDir, "graph-deps-worker.js"));
   const creds = loadCredentials();
   if (!creds?.token) {
     log6("no credentials");
     return;
   }
+  spawnDetachedNodeWorker(join17(__bundleDir, "recall-sync-worker.js"), [input.cwd ?? process.cwd()]);
+  maybeSpawnCaptureRecovery(__bundleDir, input.session_id ?? "", spawnDetachedNodeWorker, { intervalMs: 0 });
   if (!creds.userName) {
     try {
       const { userInfo: userInfo2 } = await import("node:os");
@@ -1938,7 +1977,7 @@ async function main() {
     log6(`embed daemon warmup skipped: ${reason}`);
   } else if (process.env.HIVEMIND_EMBED_WARMUP !== "false") {
     try {
-      const daemonEntry = join15(__bundleDir, "embeddings", "embed-daemon.js");
+      const daemonEntry = join17(__bundleDir, "embeddings", "embed-daemon.js");
       const client = new EmbedClient({ daemonEntry, timeoutMs: 300, spawnWaitMs: 5e3 });
       const ok = await client.warmup();
       log6(`embed daemon warmup: ${ok ? "ok" : "failed"}`);

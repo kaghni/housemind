@@ -70,9 +70,9 @@ function readStdin() {
 }
 
 // dist/src/config.js
-import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { homedir, userInfo } from "node:os";
+import { readFileSync as readFileSync2, existsSync } from "node:fs";
+import { join as join2 } from "node:path";
+import { homedir as homedir2, userInfo } from "node:os";
 
 // dist/src/utils/api-url.js
 var DEFAULT_API_URL = "http://127.0.0.1:8787";
@@ -96,14 +96,49 @@ function remoteRefusedMessage(apiUrl) {
   return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
 }
 
+// dist/src/commands/auth-creds.js
+import { readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+function configDir() {
+  return join(homedir(), ".deeplake");
+}
+function credsPath() {
+  return join(configDir(), "credentials.json");
+}
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
+function loadCredentials(readFile = (p) => readFileSync(p, "utf-8")) {
+  try {
+    return JSON.parse(readFile(credsPath()));
+  } catch (err) {
+    if (err?.code === "ENOENT")
+      return null;
+    try {
+      return JSON.parse(readFile(credsPath()));
+    } catch {
+      return null;
+    }
+  }
+}
+
 // dist/src/config.js
 function loadConfig() {
-  const home = homedir();
-  const credPath = join(home, ".deeplake", "credentials.json");
+  const home = homedir2();
+  const credPath = join2(home, ".deeplake", "credentials.json");
   let creds = null;
   if (existsSync(credPath)) {
     try {
-      creds = JSON.parse(readFileSync(credPath, "utf-8"));
+      creds = JSON.parse(readFileSync2(credPath, "utf-8"));
     } catch {
       return null;
     }
@@ -125,7 +160,10 @@ function loadConfig() {
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
     apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
@@ -135,14 +173,11 @@ function loadConfig() {
     // override convention (memory_test / sessions_test → goals_test, etc.)
     // documented in CLAUDE.md.
     rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
+    // Goals (VFS path classifier maps
     //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
     // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
     goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
     // Per-file documentation kept fresh on code deltas. INSERT-only
     // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
     // Phase 1: written/read through the `hivemind docs` CLI + worker via the
@@ -151,22 +186,23 @@ function loadConfig() {
     // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
     docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
     codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join(home, ".deeplake", "memory")
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join2(home, ".deeplake", "memory")
   };
 }
 
 // dist/src/dir-config.js
-import { readFileSync as readFileSync2 } from "node:fs";
-import { dirname, join as join2, resolve } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { dirname, join as join3, resolve } from "node:path";
 var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
 function findDirConfig(startDir, stopAt) {
   let dir = resolve(startDir);
   const boundary = stopAt ? resolve(stopAt) : null;
   for (; ; ) {
     for (const name of DIR_CONFIG_FILENAMES) {
-      const candidate = join2(dir, name);
+      const candidate = join3(dir, name);
       try {
-        const raw = parseDirConfig(readFileSync2(candidate, "utf-8"));
+        const raw = parseDirConfig(readFileSync3(candidate, "utf-8"));
         if (raw)
           return { path: candidate, raw };
       } catch {
@@ -207,12 +243,14 @@ function resolveDirConfig(base, cwd, envOverride) {
   if (!found)
     return { config: base, collect: true, found: null };
   const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
   const config = {
     ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
+    orgId,
     orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
   };
   return { config, collect: found.raw.collect !== false, found };
 }
@@ -356,14 +394,19 @@ var RULES = [
   // Credentials embedded in a URL: `scheme://user:password@host`.
   { re: /([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s:/@]+)(@)/gi, replace: `$1${MASK}$3` },
   // ── 4. Generic labeled assignments ───────────────────────────────────────
+  // A trailing run of backslashes stays outside the mask when a quote follows:
+  // every capturer redacts the JSON-serialized entry, where a value followed
+  // by an escaped quote reads `...VALUE\\"`. Masking that backslash left
+  // `********""` behind, invalid JSON that the queue then stored as an opaque
+  // raw_message. Backslashes anywhere else are part of the value and masked.
   {
-    re: new RegExp(`((?:${SECRET_KEY_WORDS})(?![A-Za-z0-9])["']?\\s*[:=]\\s*["']?)([^\\s"',;{}()\\[\\]]{1,})`, "gi"),
-    replace: (match, keep, value) => NON_SECRET_VALUE.test(value) ? match : `${keep}${MASK}`
+    re: new RegExp(`((?:${SECRET_KEY_WORDS})(?![A-Za-z0-9])["']?\\s*[:=]\\s*["']?)([^\\s"',;{}()\\[\\]]{1,})(?=(["']?))`, "gi"),
+    replace: (match, keep, value, quote) => maskBeforeQuote(match, keep, "", value, quote)
   },
   // CLI-flag form: `--password VALUE` / `-p=VALUE`.
   {
-    re: /(--?(?:password|passwd|pwd|token|secret|api[_-]?key)[\s=]+)(["']?)([^\s"']{1,})/gi,
-    replace: (match, keep, quote, value) => NON_SECRET_VALUE.test(value) ? match : `${keep}${quote}${MASK}`
+    re: /(--?(?:password|passwd|pwd|token|secret|api[_-]?key)[\s=]+)(["']?)([^\s"']{1,})(?=(["']?))/gi,
+    replace: (match, keep, open, value, quote) => maskBeforeQuote(match, keep, open, value, quote)
   },
   // ── 5. High-entropy backstop for bare, unlabeled secrets ─────────────────
   // A random-looking token with no known prefix and no labeling key (e.g. an
@@ -377,6 +420,14 @@ var RULES = [
     replace: (m) => looksLikeSecret(m) ? MASK : m
   }
 ];
+function maskBeforeQuote(match, keep, open, value, quote) {
+  const run = quote ? value.match(/\\+$/)?.[0].length ?? 0 : 0;
+  const escape = run % 2 === 1 && run < value.length ? "\\" : "";
+  const secret = value.slice(0, value.length - escape.length);
+  if (NON_SECRET_VALUE.test(secret))
+    return match;
+  return `${keep}${open}${MASK}${escape}`;
+}
 function redactSecrets(text) {
   if (!text)
     return text;
@@ -391,10 +442,10 @@ function redactSecrets(text) {
 import { randomUUID } from "node:crypto";
 
 // dist/src/utils/debug.js
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname as dirname2, join as join3 } from "node:path";
-import { homedir as homedir2 } from "node:os";
-var LOG = join3(homedir2(), ".deeplake", "hook-debug.log");
+import { appendFileSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { dirname as dirname2, join as join4 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+var LOG = join4(homedir3(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -405,7 +456,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync(dirname2(LOG), { recursive: true });
+    mkdirSync2(dirname2(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -511,17 +562,6 @@ var GOALS_COLUMNS = Object.freeze([
   { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
   { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
 ]);
-var KPIS_COLUMNS = Object.freeze([
-  { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "goal_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "kpi_id", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "content", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "version", sql: "BIGINT NOT NULL DEFAULT 1" },
-  { name: "created_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "updated_at", sql: "TEXT NOT NULL DEFAULT ''" },
-  { name: "agent", sql: "TEXT NOT NULL DEFAULT 'manual'" },
-  { name: "plugin_version", sql: "TEXT NOT NULL DEFAULT ''" }
-]);
 var DOCS_COLUMNS = Object.freeze([
   { name: "id", sql: "TEXT NOT NULL DEFAULT ''" },
   { name: "doc_id", sql: "TEXT NOT NULL DEFAULT ''" },
@@ -595,7 +635,6 @@ validateSchema("SESSIONS_COLUMNS", SESSIONS_COLUMNS);
 validateSchema("SKILLS_COLUMNS", SKILLS_COLUMNS);
 validateSchema("RULES_COLUMNS", RULES_COLUMNS);
 validateSchema("GOALS_COLUMNS", GOALS_COLUMNS);
-validateSchema("KPIS_COLUMNS", KPIS_COLUMNS);
 validateSchema("DOCS_COLUMNS", DOCS_COLUMNS);
 validateSchema("CODEBASE_COLUMNS", CODEBASE_COLUMNS);
 function buildCreateTableSql(tableName, cols) {
@@ -644,9 +683,9 @@ async function healMissingColumns(args) {
 }
 
 // dist/src/notifications/queue.js
-import { readFileSync as readFileSync3, writeFileSync, mkdirSync as mkdirSync2, openSync, closeSync, unlinkSync, statSync } from "node:fs";
-import { join as join4, resolve as resolve3 } from "node:path";
-import { homedir as homedir3 } from "node:os";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, openSync, closeSync, unlinkSync as unlinkSync2, statSync } from "node:fs";
+import { join as join5, resolve as resolve3 } from "node:path";
+import { homedir as homedir4 } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 // dist/src/utils/atomic-write.js
@@ -698,14 +737,14 @@ var LOCK_RETRY_MAX = 50;
 var LOCK_RETRY_BASE_MS = 5;
 var LOCK_STALE_MS = 5e3;
 function queuePath() {
-  return join4(homedir3(), ".deeplake", "notifications-queue.json");
+  return join5(homedir4(), ".deeplake", "notifications-queue.json");
 }
 function lockPath() {
   return `${queuePath()}.lock`;
 }
 function readQueue() {
   try {
-    const raw = readFileSync3(queuePath(), "utf-8");
+    const raw = readFileSync4(queuePath(), "utf-8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.queue)) {
       log2(`queue malformed \u2192 treating as empty`);
@@ -721,18 +760,18 @@ function _isQueuePathInsideHome(path2, home) {
 }
 function writeQueue(q) {
   const path2 = queuePath();
-  const home = resolve3(homedir3());
+  const home = resolve3(homedir4());
   if (!_isQueuePathInsideHome(path2, home)) {
     throw new Error(`notifications-queue write blocked: ${path2} is outside ${home}`);
   }
-  mkdirSync2(join4(home, ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join5(home, ".deeplake"), { recursive: true, mode: 448 });
   const tmp = `${path2}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(q, null, 2), { mode: 384 });
+  writeFileSync2(tmp, JSON.stringify(q, null, 2), { mode: 384 });
   renameAtomic(tmp, path2);
 }
 async function withQueueLock(fn) {
   const path2 = lockPath();
-  mkdirSync2(join4(homedir3(), ".deeplake"), { recursive: true, mode: 448 });
+  mkdirSync3(join5(homedir4(), ".deeplake"), { recursive: true, mode: 448 });
   let fd = null;
   for (let attempt = 0; attempt < LOCK_RETRY_MAX; attempt++) {
     try {
@@ -745,7 +784,7 @@ async function withQueueLock(fn) {
       try {
         const age = Date.now() - statSync(path2).mtimeMs;
         if (age > LOCK_STALE_MS) {
-          unlinkSync(path2);
+          unlinkSync2(path2);
           continue;
         }
       } catch {
@@ -766,7 +805,7 @@ async function withQueueLock(fn) {
     } catch {
     }
     try {
-      unlinkSync(path2);
+      unlinkSync2(path2);
     } catch {
     }
   }
@@ -785,30 +824,6 @@ async function enqueueNotification(n) {
     q.queue.push(n);
     writeQueue(q);
   });
-}
-
-// dist/src/commands/auth-creds.js
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, unlinkSync as unlinkSync2, renameSync } from "node:fs";
-import { join as join5 } from "node:path";
-import { homedir as homedir4 } from "node:os";
-function configDir() {
-  return join5(homedir4(), ".deeplake");
-}
-function credsPath() {
-  return join5(configDir(), "credentials.json");
-}
-function loadCredentials(readFile = (p) => readFileSync4(p, "utf-8")) {
-  try {
-    return JSON.parse(readFile(credsPath()));
-  } catch (err) {
-    if (err?.code === "ENOENT")
-      return null;
-    try {
-      return JSON.parse(readFile(credsPath()));
-    } catch {
-      return null;
-    }
-  }
 }
 
 // dist/src/deeplake-api.js
@@ -1330,27 +1345,6 @@ var DeeplakeApi = class {
     await this.healSchema(safe, GOALS_COLUMNS);
     await this.ensureLookupIndex(safe, "goal_id_version", `("goal_id", "version")`);
     await this.ensureLookupIndex(safe, "owner_status", `("owner", "status")`);
-  }
-  /**
-   * Create the kpis table.
-   *
-   * Backed by memory/kpi/<goal_id>/<kpi_id>.md. KPI rows do NOT carry
-   * owner — ownership derives from the parent goal via logical join on
-   * goal_id. INSERT-only version-bumped. (goal_id, kpi_id) index is the
-   * canonical lookup the VFS uses on Read and Write.
-   */
-  async ensureKpisTable(name) {
-    const safe = sqlIdent(name);
-    const tables = await this.listTables();
-    if (!tables.includes(safe)) {
-      log3(`table "${safe}" not found, creating`);
-      await this.createTableWithRetry(buildCreateTableSql(safe, KPIS_COLUMNS), safe);
-      log3(`table "${safe}" created`);
-      if (!tables.includes(safe))
-        this._tablesCache = [...tables, safe];
-    }
-    await this.healSchema(safe, KPIS_COLUMNS);
-    await this.ensureLookupIndex(safe, "goal_id_kpi_id", `("goal_id", "kpi_id")`);
   }
   /**
    * Create the docs table — per-file documentation kept fresh on code deltas.
@@ -1984,6 +1978,9 @@ Examples:
 "- The staging verification token is QX7341-ZULU-STAGING (set in config key auth.staging_token)"
 "- DEEPLAKE_SNAPSHOT_RESTORE_ON_CLAIM was flipped from 1 to 0 to stop the eviction race">
 
+## Errors & Fixes
+<For each error the session hit AND resolved: one bullet with the error line quoted VERBATIM as the tool printed it (no paths, no secrets), then its root cause, then the fix. Format: "- '<exact error line>' \u2014 cause: <why> \u2014 fix: <what resolved it>". Only errors that were actually fixed; if none, write: none>
+
 ## Files Modified
 <bullet list: path (new/modified/deleted) \u2014 what changed>
 
@@ -2063,15 +2060,21 @@ function appendSessionEvent(sessionId, line) {
 
 // dist/src/skillify/spawn-skillify-worker.js
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { dirname as dirname5, join as join15 } from "node:path";
+import { dirname as dirname6, join as join16 } from "node:path";
 import { writeFileSync as writeFileSync6, mkdirSync as mkdirSync9, appendFileSync as appendFileSync4, chmodSync } from "node:fs";
 import { homedir as homedir11, tmpdir as tmpdir3 } from "node:os";
 
 // dist/src/skillify/gate-runner.js
 import { existsSync as existsSync4 } from "node:fs";
+
+// dist/src/hooks/wiki-worker-spawn.js
+import { realpathSync } from "node:fs";
+import { basename as basename2, dirname as dirname5, join as join14 } from "node:path";
+
+// dist/src/skillify/gate-runner.js
 import { createRequire } from "node:module";
 import { homedir as homedir10 } from "node:os";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 var requireForCp = createRequire(import.meta.url);
 var { execFileSync: runChildProcess } = requireForCp("node:child_process");
 var inheritedEnv = process;
@@ -2092,54 +2095,54 @@ function findAgentBin(agent) {
     // #170 caught the gap.
     case "claude_code":
       return firstExistingPath([
-        join14(home, ".claude", "local", "claude"),
+        join15(home, ".claude", "local", "claude"),
         "/usr/local/bin/claude",
         "/usr/bin/claude",
-        join14(home, ".npm-global", "bin", "claude"),
-        join14(home, ".local", "bin", "claude"),
+        join15(home, ".npm-global", "bin", "claude"),
+        join15(home, ".local", "bin", "claude"),
         "/opt/homebrew/bin/claude"
-      ]) ?? join14(home, ".claude", "local", "claude");
+      ]) ?? join15(home, ".claude", "local", "claude");
     case "codex":
       return firstExistingPath([
         "/usr/local/bin/codex",
         "/usr/bin/codex",
-        join14(home, ".npm-global", "bin", "codex"),
-        join14(home, ".local", "bin", "codex"),
+        join15(home, ".npm-global", "bin", "codex"),
+        join15(home, ".local", "bin", "codex"),
         "/opt/homebrew/bin/codex"
       ]) ?? "/usr/local/bin/codex";
     case "cursor":
       return firstExistingPath([
         "/usr/local/bin/cursor-agent",
         "/usr/bin/cursor-agent",
-        join14(home, ".npm-global", "bin", "cursor-agent"),
-        join14(home, ".local", "bin", "cursor-agent"),
+        join15(home, ".npm-global", "bin", "cursor-agent"),
+        join15(home, ".local", "bin", "cursor-agent"),
         "/opt/homebrew/bin/cursor-agent"
       ]) ?? "/usr/local/bin/cursor-agent";
     case "hermes":
       return firstExistingPath([
-        join14(home, ".local", "bin", "hermes"),
+        join15(home, ".local", "bin", "hermes"),
         "/usr/local/bin/hermes",
         "/usr/bin/hermes",
-        join14(home, ".npm-global", "bin", "hermes"),
+        join15(home, ".npm-global", "bin", "hermes"),
         "/opt/homebrew/bin/hermes"
-      ]) ?? join14(home, ".local", "bin", "hermes");
+      ]) ?? join15(home, ".local", "bin", "hermes");
     case "pi":
       return firstExistingPath([
-        join14(home, ".local", "bin", "pi"),
+        join15(home, ".local", "bin", "pi"),
         "/usr/local/bin/pi",
         "/usr/bin/pi",
-        join14(home, ".npm-global", "bin", "pi"),
+        join15(home, ".npm-global", "bin", "pi"),
         "/opt/homebrew/bin/pi"
-      ]) ?? join14(home, ".local", "bin", "pi");
+      ]) ?? join15(home, ".local", "bin", "pi");
   }
 }
 
 // dist/src/skillify/spawn-skillify-worker.js
 var HOME2 = homedir11();
-var SKILLIFY_LOG = join15(HOME2, ".claude", "hooks", "skillify.log");
+var SKILLIFY_LOG = join16(HOME2, ".claude", "hooks", "skillify.log");
 function skillifyLog(msg) {
   try {
-    mkdirSync9(dirname5(SKILLIFY_LOG), { recursive: true });
+    mkdirSync9(dirname6(SKILLIFY_LOG), { recursive: true });
     appendFileSync4(SKILLIFY_LOG, `[${utcTimestamp()}] ${msg}
 `);
   } catch {
@@ -2147,10 +2150,10 @@ function skillifyLog(msg) {
 }
 function spawnSkillifyWorker(opts) {
   const { config, cwd, projectKey, project, bundleDir, agent, scopeConfig, currentSessionId, reason } = opts;
-  const tmpDir = join15(tmpdir3(), `deeplake-skillify-${projectKey}-${Date.now()}`);
+  const tmpDir = join16(tmpdir3(), `deeplake-skillify-${projectKey}-${Date.now()}`);
   mkdirSync9(tmpDir, { recursive: true, mode: 448 });
   const gateBin = findAgentBin(agent);
-  const configFile = join15(tmpDir, "config.json");
+  const configFile = join16(tmpDir, "config.json");
   writeFileSync6(configFile, JSON.stringify({
     apiUrl: config.apiUrl,
     token: config.token,
@@ -2181,19 +2184,19 @@ function spawnSkillifyWorker(opts) {
   } catch {
   }
   skillifyLog(`${reason}: spawning skillify worker for project=${project} key=${projectKey}`);
-  const workerPath = join15(bundleDir, "skillify-worker.js");
+  const workerPath = join16(bundleDir, "skillify-worker.js");
   spawnDetachedNodeWorker(workerPath, [configFile]);
   skillifyLog(`${reason}: spawned skillify worker for ${projectKey}`);
 }
 
 // dist/src/skillify/state.js
 import { readFileSync as readFileSync10, writeFileSync as writeFileSync7, writeSync as writeSync2, mkdirSync as mkdirSync10, renameSync as renameSync3, rmdirSync, existsSync as existsSync6, lstatSync, unlinkSync as unlinkSync5, openSync as openSync4, closeSync as closeSync4 } from "node:fs";
-import { join as join18 } from "node:path";
+import { join as join19 } from "node:path";
 
 // dist/src/utils/repo-identity.js
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename as basename2, resolve as resolve4 } from "node:path";
+import { basename as basename3, resolve as resolve4 } from "node:path";
 var DEFAULT_PORTS = {
   http: "80",
   https: "443",
@@ -2221,7 +2224,7 @@ function normalizeGitRemoteUrl(url) {
 }
 function deriveProjectKey(cwd) {
   const absCwd = resolve4(cwd);
-  const project = basename2(absCwd) || "unknown";
+  const project = basename3(absCwd) || "unknown";
   let signature = null;
   try {
     const raw = execSync("git config --get remote.origin.url", {
@@ -2239,14 +2242,14 @@ function deriveProjectKey(cwd) {
 
 // dist/src/skillify/legacy-migration.js
 import { existsSync as existsSync5, renameSync as renameSync2 } from "node:fs";
-import { dirname as dirname6, join as join17 } from "node:path";
+import { dirname as dirname7, join as join18 } from "node:path";
 
 // dist/src/skillify/state-dir.js
 import { homedir as homedir12 } from "node:os";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 function getStateDir() {
   const override = process.env.HIVEMIND_STATE_DIR?.trim();
-  return override && override.length > 0 ? override : join16(homedir12(), ".deeplake", "state", "skillify");
+  return override && override.length > 0 ? override : join17(homedir12(), ".deeplake", "state", "skillify");
 }
 
 // dist/src/skillify/legacy-migration.js
@@ -2259,7 +2262,7 @@ function migrateLegacyStateDir() {
     return;
   attempted = true;
   const current = getStateDir();
-  const legacy = join17(dirname6(current), "skilify");
+  const legacy = join18(dirname7(current), "skilify");
   if (!existsSync5(legacy))
     return;
   if (existsSync5(current))
@@ -2285,10 +2288,10 @@ var TRIGGER_THRESHOLD = (() => {
   return Number.isInteger(n) && n > 0 ? n : 20;
 })();
 function statePath2(projectKey) {
-  return join18(getStateDir(), `${projectKey}.json`);
+  return join19(getStateDir(), `${projectKey}.json`);
 }
 function lockPath3(projectKey) {
-  return join18(getStateDir(), `${projectKey}.lock`);
+  return join19(getStateDir(), `${projectKey}.lock`);
 }
 function readState2(projectKey) {
   migrateLegacyStateDir();
@@ -2424,9 +2427,9 @@ function releaseWorkerLock(projectKey) {
 
 // dist/src/skillify/scope-config.js
 import { existsSync as existsSync7, mkdirSync as mkdirSync11, readFileSync as readFileSync11, writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join19 } from "node:path";
+import { join as join20 } from "node:path";
 function configPath() {
-  return join19(getStateDir(), "config.json");
+  return join20(getStateDir(), "config.json");
 }
 var DEFAULT = { scope: "me", team: [], install: "project" };
 function loadScopeConfig() {
@@ -2493,7 +2496,7 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // dist/src/skillify/manifest.js
 import { existsSync as existsSync8, lstatSync as lstatSync2, mkdirSync as mkdirSync12, readFileSync as readFileSync12, renameSync as renameSync4, unlinkSync as unlinkSync6, writeFileSync as writeFileSync9 } from "node:fs";
-import { dirname as dirname7, join as join20 } from "node:path";
+import { dirname as dirname8, join as join21 } from "node:path";
 
 // dist/src/skillify/skillopt-env.js
 var SKILLOPT_ENV = {
@@ -2612,14 +2615,14 @@ import { connect } from "node:net";
 import { spawn as spawn2 } from "node:child_process";
 import { openSync as openSync5, closeSync as closeSync5, writeSync as writeSync3, unlinkSync as unlinkSync7, existsSync as existsSync9, readFileSync as readFileSync13 } from "node:fs";
 import { homedir as homedir14 } from "node:os";
-import { join as join22 } from "node:path";
+import { join as join23 } from "node:path";
 
 // dist/src/embeddings/protocol.js
 import { lstatSync as lstatSync3, mkdirSync as mkdirSync13, chmodSync as chmodSync2 } from "node:fs";
 import { homedir as homedir13 } from "node:os";
-import { join as join21 } from "node:path";
+import { join as join22 } from "node:path";
 function defaultSocketDir() {
-  return join21(homedir13(), ".hivemind", "run");
+  return join22(homedir13(), ".hivemind", "run");
 }
 function ensurePrivateRunDir(dir) {
   try {
@@ -2646,7 +2649,7 @@ function pidPathFor(uid, dir = defaultSocketDir()) {
 }
 
 // dist/src/embeddings/client.js
-var SHARED_DAEMON_PATH = join22(homedir14(), ".hivemind", "embed-deps", "embed-daemon.js");
+var SHARED_DAEMON_PATH = join23(homedir14(), ".hivemind", "embed-deps", "embed-daemon.js");
 var log6 = (m) => log("embed-client", m);
 function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -3045,14 +3048,14 @@ function buildDirectSessionInsertSql(sessionsTable, p) {
 // dist/src/embeddings/disable.js
 import { createRequire as createRequire2 } from "node:module";
 import { homedir as homedir16 } from "node:os";
-import { join as join24 } from "node:path";
+import { join as join25 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
 import { existsSync as existsSync10, mkdirSync as mkdirSync14, readFileSync as readFileSync14, renameSync as renameSync5, writeFileSync as writeFileSync10 } from "node:fs";
 import { homedir as homedir15 } from "node:os";
-import { dirname as dirname8, join as join23 } from "node:path";
-var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join23(homedir15(), ".deeplake", "config.json");
+import { dirname as dirname9, join as join24 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join24(homedir15(), ".deeplake", "config.json");
 var _cache = null;
 var _migrated = false;
 function readUserConfig() {
@@ -3076,7 +3079,7 @@ function writeUserConfig(patch) {
   const current = readUserConfig();
   const merged = deepMerge(current, patch);
   const path2 = _configPath();
-  const dir = dirname8(path2);
+  const dir = dirname9(path2);
   if (!existsSync10(dir))
     mkdirSync14(dir, { recursive: true });
   const tmp = `${path2}.tmp.${process.pid}`;
@@ -3130,7 +3133,7 @@ function deepMerge(base, patch) {
 // dist/src/embeddings/disable.js
 var cachedStatus = null;
 function defaultResolveTransformers() {
-  const sharedDir = join24(homedir16(), ".hivemind", "embed-deps");
+  const sharedDir = join25(homedir16(), ".hivemind", "embed-deps");
   try {
     createRequire2(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
     return;
@@ -3162,12 +3165,12 @@ function embeddingsDisabled() {
 
 // dist/src/utils/plugin-state.js
 import { readFileSync as readFileSync15 } from "node:fs";
-import { join as join25 } from "node:path";
+import { join as join26 } from "node:path";
 import { homedir as homedir17 } from "node:os";
 var PLUGIN_ID = "hivemind@hivemind";
 function isHivemindPluginEnabled() {
   try {
-    const settingsPath = join25(homedir17(), ".claude", "settings.json");
+    const settingsPath = join26(homedir17(), ".claude", "settings.json");
     const settings = JSON.parse(readFileSync15(settingsPath, "utf-8"));
     const enabledPlugins = settings?.enabledPlugins;
     if (enabledPlugins && typeof enabledPlugins === "object" && PLUGIN_ID in enabledPlugins) {
@@ -3182,14 +3185,14 @@ function isHivemindPluginEnabled() {
 // dist/src/embeddings/self-heal.js
 import { existsSync as existsSync11, lstatSync as lstatSync4, mkdirSync as mkdirSync15, readlinkSync, renameSync as renameSync6, rmSync, symlinkSync, statSync as statSync4 } from "node:fs";
 import { homedir as homedir18 } from "node:os";
-import { basename as basename3, dirname as dirname9, join as join26 } from "node:path";
+import { basename as basename4, dirname as dirname10, join as join27 } from "node:path";
 function ensurePluginNodeModulesLink(opts) {
-  if (basename3(opts.bundleDir) !== "bundle") {
+  if (basename4(opts.bundleDir) !== "bundle") {
     return { kind: "not-bundle-layout", bundleDir: opts.bundleDir };
   }
-  const target = opts.sharedNodeModules ?? join26(homedir18(), ".hivemind", "embed-deps", "node_modules");
-  const pluginDir = dirname9(opts.bundleDir);
-  const link = join26(pluginDir, "node_modules");
+  const target = opts.sharedNodeModules ?? join27(homedir18(), ".hivemind", "embed-deps", "node_modules");
+  const pluginDir = dirname10(opts.bundleDir);
+  const link = join27(pluginDir, "node_modules");
   if (!existsSync11(target)) {
     return { kind: "shared-deps-missing", target };
   }
@@ -3228,7 +3231,7 @@ function ensurePluginNodeModulesLink(opts) {
 }
 function createSymlinkAtomic(target, link) {
   try {
-    const parent = dirname9(link);
+    const parent = dirname10(link);
     if (!existsSync11(parent))
       mkdirSync15(parent, { recursive: true });
     const tmp = `${link}.tmp.${process.pid}`;
@@ -3246,7 +3249,7 @@ function createSymlinkAtomic(target, link) {
 
 // dist/src/hooks/capture.js
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { dirname as dirname10, join as join27 } from "node:path";
+import { dirname as dirname12, join as join32 } from "node:path";
 
 // dist/src/hooks/shared/capture-gate.js
 function entrypointPassesOnlyCliGate(env = process.env) {
@@ -3257,13 +3260,152 @@ function entrypointPassesOnlyCliGate(env = process.env) {
   return entrypoint === "cli";
 }
 
+// dist/src/recall/sync-trigger.js
+import { statSync as statSync6 } from "node:fs";
+import { join as join30 } from "node:path";
+
+// dist/src/recall/cache.js
+import { mkdirSync as mkdirSync16, readFileSync as readFileSync16, renameSync as renameSync7, rmSync as rmSync2, statSync as statSync5, writeFileSync as writeFileSync11, openSync as openSync6, closeSync as closeSync6, fstatSync as fstatSync2, linkSync } from "node:fs";
+import { homedir as homedir19 } from "node:os";
+import { join as join28 } from "node:path";
+function recallCacheRoot() {
+  return process.env.HIVEMIND_RECALL_CACHE_DIR || join28(homedir19(), ".deeplake", "recall-cache");
+}
+var safeSeg = (s) => (s || "_").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+$/, "_");
+function cacheDir(key, root = recallCacheRoot()) {
+  return join28(root, safeSeg(key.orgId), safeSeg(key.workspaceId), safeSeg(key.table));
+}
+var LOCK_STALE_MS2 = 10 * 6e4;
+
+// dist/src/recall/policy.js
+import { existsSync as existsSync12, mkdirSync as mkdirSync17, readFileSync as readFileSync17, writeFileSync as writeFileSync12 } from "node:fs";
+import { homedir as homedir20 } from "node:os";
+import { dirname as dirname11, join as join29 } from "node:path";
+var MODES = ["off", "shadow", "on"];
+var DEFAULT_MODE = { failure: "on", prompt: "shadow" };
+function recallConfigPath() {
+  return join29(homedir20(), ".deeplake", "state", "recall", "config.json");
+}
+function parseMode(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (MODES.includes(v))
+    return v;
+  if (/^(0|false|no|disabled?)$/.test(v))
+    return "off";
+  if (/^(1|true|yes|enabled?)$/.test(v))
+    return "on";
+  return null;
+}
+function loadModeConfig(path2 = recallConfigPath()) {
+  try {
+    if (!existsSync12(path2))
+      return {};
+    const raw = JSON.parse(readFileSync17(path2, "utf-8"));
+    const out = {};
+    for (const t of ["failure", "prompt"]) {
+      const m = parseMode(raw[t]);
+      if (m)
+        out[t] = m;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function recallMode(trigger, env = process.env, configPath2 = recallConfigPath()) {
+  if (/^(1|true|yes|on)$/i.test((env.HIVEMIND_PROACTIVE_RECALL_DISABLED ?? "").trim()))
+    return "off";
+  const global = parseMode(env.HIVEMIND_PROACTIVE_RECALL);
+  if (global === "off")
+    return "off";
+  const perTrigger = parseMode(trigger === "failure" ? env.HIVEMIND_RECALL_FAILURE : env.HIVEMIND_RECALL_PROMPT);
+  if (perTrigger)
+    return perTrigger;
+  if (global)
+    return global;
+  return loadModeConfig(configPath2)[trigger] ?? DEFAULT_MODE[trigger];
+}
+
+// dist/src/recall/sync.js
+var RECONCILE_EVERY_MS = 7 * 864e5;
+function envMinutes(raw, fallbackMin) {
+  const n = Number(raw);
+  return (Number.isFinite(n) && n >= 0 ? n : fallbackMin) * 6e4;
+}
+var DEFAULT_SYNC_INTERVAL_MS = envMinutes(process.env.HIVEMIND_RECALL_SYNC_INTERVAL_MIN, 15);
+
+// dist/src/recall/sync-trigger.js
+var LOCK_LIVE_MS = 10 * 6e4;
+function mtimeMs(path2) {
+  try {
+    return statSync6(path2).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+function recallSyncDue(key, now = Date.now(), intervalMs = DEFAULT_SYNC_INTERVAL_MS, root) {
+  if (recallMode("failure") === "off" && recallMode("prompt") === "off")
+    return false;
+  const dir = cacheDir(key, root);
+  const lock = mtimeMs(join30(dir, "sync.lock"));
+  if (lock !== null && now - lock < LOCK_LIVE_MS)
+    return false;
+  const store = mtimeMs(join30(dir, "store.json"));
+  return store === null || now - store >= intervalMs;
+}
+function maybeRefreshRecallCache(key, cwd, bundleDir, spawnWorker2) {
+  try {
+    if (!recallSyncDue(key))
+      return false;
+    spawnWorker2(join30(bundleDir, "recall-sync-worker.js"), [cwd]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// dist/src/capture-recovery/trigger.js
+import { mkdirSync as mkdirSync18, statSync as statSync7, writeFileSync as writeFileSync13 } from "node:fs";
+import { homedir as homedir21 } from "node:os";
+import { join as join31 } from "node:path";
+var RECOVERY_INTERVAL_MS = 30 * 6e4;
+function recoveryStateDir() {
+  return process.env.HIVEMIND_CAPTURE_RECOVERY_STATE_DIR ?? join31(homedir21(), ".deeplake", "state", "capture-recovery");
+}
+function captureRecoveryDisabled(env = process.env) {
+  return env.HIVEMIND_CAPTURE_RECOVERY === "false" || env.HIVEMIND_CAPTURE === "false";
+}
+function maybeSpawnCaptureRecovery(bundleDir, currentSessionId, spawnWorker2, opts = {}) {
+  try {
+    if (captureRecoveryDisabled())
+      return false;
+    const dir = opts.stateDir ?? recoveryStateDir();
+    const marker = join31(dir, "last-run");
+    const now = opts.now ?? Date.now();
+    const interval = opts.intervalMs ?? RECOVERY_INTERVAL_MS;
+    if (interval > 0) {
+      try {
+        if (now - statSync7(marker).mtimeMs < interval)
+          return false;
+      } catch {
+      }
+    }
+    mkdirSync18(dir, { recursive: true });
+    writeFileSync13(marker, String(now));
+    spawnWorker2(join31(bundleDir, "capture-recovery-worker.js"), [currentSessionId]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // dist/src/hooks/capture.js
 var log7 = (msg) => log("capture", msg);
 var EMBED_MAX_CHARS = 4e3;
 function resolveEmbedDaemonPath() {
-  return join27(dirname10(fileURLToPath4(import.meta.url)), "embeddings", "embed-daemon.js");
+  return join32(dirname12(fileURLToPath4(import.meta.url)), "embeddings", "embed-daemon.js");
 }
-var __bundleDir = dirname10(fileURLToPath4(import.meta.url));
+var __bundleDir = dirname12(fileURLToPath4(import.meta.url));
 var PLUGIN_VERSION = getInstalledVersion(__bundleDir, ".claude-plugin") ?? "";
 if (!embeddingsDisabled()) {
   try {
@@ -3285,6 +3427,10 @@ async function main() {
   const config = resolveCaptureConfig(input.cwd ?? process.cwd(), log7);
   if (!config)
     return;
+  if (process.env.HIVEMIND_WIKI_WORKER !== "1") {
+    maybeRefreshRecallCache({ orgId: config.orgId, workspaceId: config.workspaceId, table: config.tableName }, input.cwd ?? process.cwd(), __bundleDir, spawnDetachedNodeWorker);
+    maybeSpawnCaptureRecovery(__bundleDir, input.session_id ?? "", spawnDetachedNodeWorker);
+  }
   if (input.session_id && process.env.HIVEMIND_WIKI_WORKER !== "1") {
     ensureSessionOwner(input.session_id);
   }
@@ -3319,7 +3465,9 @@ async function main() {
       tool_name: input.tool_name,
       tool_use_id: input.tool_use_id,
       tool_input: JSON.stringify(input.tool_input),
-      tool_response: JSON.stringify(input.tool_response)
+      // A failed call has no tool_response; keep its error text in the same
+      // column so the wiki worker (and its "Errors & Fixes" section) sees it.
+      tool_response: JSON.stringify(input.tool_response ?? (input.error !== void 0 ? { error: input.error } : void 0))
     };
   } else if (input.last_assistant_message !== void 0) {
     log7(`assistant session=${input.session_id}`);

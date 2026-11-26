@@ -27,8 +27,11 @@ import { dirname, join } from "node:path";
 import { loadScopeConfig, saveScopeConfig, type Scope, type InstallLocation } from "../skillify/scope-config.js";
 import { getStateDir } from "../skillify/state-dir.js";
 import { runPull, type PullSummary } from "../skillify/pull.js";
+import { describeAgentSkillsRoots } from "../skillify/agent-roots.js";
 import { runPush } from "../skillify/push.js";
 import { runUnpull } from "../skillify/unpull.js";
+import { runDedupe, type DedupeEntry } from "../skillify/dedupe.js";
+import { mergeAuthorDuplicates } from "../skillify/dedupe-authors.js";
 import { loadConfig } from "../config.js";
 import { loadRoutedConfig } from "../dir-config.js";
 import { DeeplakeApi } from "../deeplake-api.js";
@@ -240,6 +243,8 @@ async function pullSkills(args: string[]): Promise<void> {
       tableName: config.skillsTableName,
       install: toRaw,
       cwd: toRaw === "project" ? process.cwd() : undefined,
+      projectCwd: process.cwd(),
+      selfAuthor: config.userName,
       users,
       skillName,
       dryRun,
@@ -268,6 +273,16 @@ async function pullSkills(args: string[]): Promise<void> {
     }
   }
   console.log(`Result: ${summary.wrote} written, ${summary.dryrun} dry-run, ${summary.skipped} skipped.`);
+  if (toRaw === "global") console.log(formatFanOutLine(dest, dryRun));
+}
+
+// Global pulls also symlink each skill into the skills roots of the other
+// installed agents (see fanOutSymlinks). Say so, or users copy by hand.
+function formatFanOutLine(dest: string, dryRun: boolean): string {
+  const label = dryRun ? "Would link:" : "Linked:";
+  const roots = describeAgentSkillsRoots(dest);
+  if (roots.length === 0) return `${label} none (no Codex, Hermes or pi install found)`;
+  return `${label} ${roots.map(r => `${r.root} (${r.agents.join(", ")})`).join(", ")}`;
 }
 
 async function pushSkills(args: string[]): Promise<void> {
@@ -398,6 +413,57 @@ async function unpullSkills(args: string[]): Promise<void> {
   console.log(`Result: ${summary.removed} removed, ${summary.wouldRemove} dry-run, ${summary.kept} kept${prunedNote}.`);
 }
 
+function printDedupeEntries(entries: DedupeEntry[], dryRun: boolean): void {
+  const verb = { removed: "remove", moved: "move", replaced: "replace", merged: "merge" } as const;
+  for (const e of entries) {
+    const tag = e.action === "kept" ? "· kept"
+      : e.action === "failed" ? "✗ failed"
+      : dryRun ? `→ would ${verb[e.action]}` : `✓ ${e.action}`;
+    console.log(`  ${tag.padEnd(18)} ${e.dirName.padEnd(50)} (${e.reason})`);
+  }
+}
+
+async function dedupeSkills(args: string[]): Promise<void> {
+  const work = [...args];
+  const dryRun = takeBooleanFlag(work, "--dry-run");
+  const noMerge = takeBooleanFlag(work, "--no-merge");
+  const config = loadConfig();
+  if (!config) {
+    console.error("dedupe needs a logged-in user to know which skills are yours. Run: hivemind login");
+    process.exit(1);
+    return;
+  }
+  const cwd = process.cwd();
+  console.log(`Own skills:  ${config.userName}${dryRun ? " · dry-run" : ""}`);
+  const entries = runDedupe({ myUsername: config.userName, cwd, dryRun });
+  printDedupeEntries(entries, dryRun);
+
+  if (!noMerge) {
+    const routed = loadRoutedConfig(cwd) ?? config;
+    const api = new DeeplakeApi(routed.token, routed.apiUrl, routed.orgId, routed.workspaceId, routed.skillsTableName);
+    console.log(`Org table:   ${routed.skillsTableName} (workspace ${routed.workspaceId})`);
+    const merged = await mergeAuthorDuplicates({
+      myUsername: config.userName,
+      cwd,
+      dryRun,
+      query: (sql: string) => api.query(sql) as Promise<Record<string, unknown>[]>,
+      tableName: routed.skillsTableName,
+      workspaceId: routed.workspaceId,
+    });
+    if (merged.length > 0) {
+      console.log(`Same name, several authors (org table):`);
+      printDedupeEntries(merged, dryRun);
+    }
+    entries.push(...merged);
+  }
+
+  const kept = entries.filter(e => e.action === "kept").length;
+  const failed = entries.filter(e => e.action === "failed").length;
+  const changed = entries.length - kept - failed;
+  console.log(`Result: ${changed} ${dryRun ? "to fix" : "fixed"}, ${kept} kept${failed ? `, ${failed} failed` : ""}.`);
+  if (failed) process.exit(1);
+}
+
 export function runSkillifyCommand(args: string[]): void {
   const sub = args[0];
   if (!sub || sub === "status") { showStatus(); return; }
@@ -419,6 +485,15 @@ export function runSkillifyCommand(args: string[]): void {
       })
       // process.exit is mocked as a throw in unit tests; swallow the
       // secondary rejection (mirrors unpull).
+      .catch(() => { /* test-only safety net */ });
+    return;
+  }
+  if (sub === "dedupe") {
+    dedupeSkills(args.slice(1))
+      .catch(e => {
+        console.error(`dedupe error: ${e?.message ?? e}`);
+        process.exit(1);
+      })
       .catch(() => { /* test-only safety net */ });
     return;
   }

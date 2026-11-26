@@ -2,12 +2,12 @@
 
 // dist/src/cli/graph-deps.js
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync3, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join as join5 } from "node:path";
 
 // dist/src/cli/util.js
-import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, symlinkSync, unlinkSync, lstatSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, cpSync, rmSync, symlinkSync, unlinkSync, lstatSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -68,7 +68,7 @@ function warn(msg) {
 }
 
 // dist/src/cli/embeddings.js
-import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync3, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync3, lstatSync as lstatSync3, readdirSync as readdirSync2, readFileSync as readFileSync3, readlinkSync, rmSync as rmSync2, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { join as join4 } from "node:path";
@@ -150,7 +150,7 @@ function ensureGraphDeps(deps = {}) {
         return;
       }
       try {
-        rmSync2(marker, { force: true });
+        rmSync3(marker, { force: true });
       } catch {
       }
       const pkgPath = join5(sharedDir, "package.json");
@@ -198,7 +198,7 @@ function acquireLock(lockDir, token) {
       const age = Date.now() - statSync2(lockDir).mtimeMs;
       if (age < LOCK_STALE_MS)
         return false;
-      rmSync2(lockDir, { recursive: true, force: true });
+      rmSync3(lockDir, { recursive: true, force: true });
       return claim();
     } catch {
       return false;
@@ -221,7 +221,7 @@ function releaseLock(lockDir, token) {
     const owner = existsSync4(ownerFile(lockDir)) ? readFileSync4(ownerFile(lockDir), "utf8") : "";
     if (owner !== token)
       return;
-    rmSync2(lockDir, { recursive: true, force: true });
+    rmSync3(lockDir, { recursive: true, force: true });
   } catch {
   }
 }
@@ -252,7 +252,7 @@ function recordFailure(attemptFile) {
 }
 function clearAttempt(attemptFile) {
   try {
-    rmSync2(attemptFile, { force: true });
+    rmSync3(attemptFile, { force: true });
   } catch {
   }
 }

@@ -1,12 +1,8 @@
-import { describe, it, expect, vi } from "vitest";
-import {
-  shouldRecall,
-  passesThreshold,
-  extractKeywords,
-  proactiveRecallDisabled,
-  parsePositive,
-  RECALL_THRESHOLD,
-} from "../../src/hooks/shared/recall-gate.js";
+// Restored from the pre-#355 recall tests (tests/shared/recall.test.ts at
+// 99008d89^) for the helpers the local lexical recall still uses: the prompt
+// gate and the injection formatter. Semantic-only pieces were not restored.
+import { describe, it, expect } from "vitest";
+import { shouldRecall } from "../../../src/hooks/shared/recall-gate.js";
 import {
   parseSummaryPath,
   daysAgo,
@@ -14,15 +10,7 @@ import {
   pickExcerpt,
   extractSection,
   type RecallHit,
-} from "../../src/hooks/shared/recall-format.js";
-import { recallTopHit } from "../../src/hooks/shared/recall-query.js";
-import { withDeadline } from "../../src/hooks/shared/with-deadline.js";
-import { recordRecallEvent } from "../../src/hooks/shared/recall-events.js";
-import { setFakeHome, clearFakeHome } from "./fake-home.js";
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach } from "vitest";
+} from "../../../src/hooks/shared/recall-format.js";
 
 describe("shouldRecall — the precision gate (NOT every prompt)", () => {
   it("skips short acknowledgements / continuations", () => {
@@ -98,53 +86,6 @@ describe("shouldRecall — the precision gate (NOT every prompt)", () => {
   });
 });
 
-describe("proactiveRecallDisabled — opt-out (enabled by default)", () => {
-  it("is ENABLED by default (no env set)", () => {
-    expect(proactiveRecallDisabled({})).toBe(false);
-  });
-
-  it("disables via HIVEMIND_PROACTIVE_RECALL on/off forms", () => {
-    for (const v of ["0", "false", "no", "off", "FALSE", " Off "]) {
-      expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL: v }), v).toBe(true);
-    }
-  });
-
-  it("disables via the dedicated HIVEMIND_PROACTIVE_RECALL_DISABLED flag", () => {
-    for (const v of ["1", "true", "yes", "on", "TRUE"]) {
-      expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL_DISABLED: v }), v).toBe(true);
-    }
-  });
-
-  it("stays enabled for affirmative / unrelated values", () => {
-    expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL: "true" })).toBe(false);
-    expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL: "1" })).toBe(false);
-    expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL_DISABLED: "0" })).toBe(false);
-    expect(proactiveRecallDisabled({ HIVEMIND_PROACTIVE_RECALL_DISABLED: "" })).toBe(false);
-  });
-});
-
-describe("parsePositive — env override hardening", () => {
-  it("returns the parsed value for a positive number", () => {
-    expect(parsePositive("250", 1000)).toBe(250);
-    expect(parsePositive("3", 2)).toBe(3);
-  });
-  it("falls back on NaN / 0 / negative / undefined", () => {
-    expect(parsePositive("abc", 1000)).toBe(1000);
-    expect(parsePositive("0", 1000)).toBe(1000);
-    expect(parsePositive("-5", 1000)).toBe(1000);
-    expect(parsePositive(undefined, 1000)).toBe(1000);
-  });
-});
-
-describe("passesThreshold", () => {
-  it("gates on the cosine score", () => {
-    expect(passesThreshold(RECALL_THRESHOLD)).toBe(true);
-    expect(passesThreshold(RECALL_THRESHOLD - 0.01)).toBe(false);
-    expect(passesThreshold(0.99)).toBe(true);
-    expect(passesThreshold(NaN)).toBe(false);
-  });
-});
-
 describe("parseSummaryPath", () => {
   it("extracts author + session from a summary path", () => {
     expect(parseSummaryPath("/summaries/levon/session-abc.md")).toEqual({ author: "levon", session: "session-abc" });
@@ -177,7 +118,7 @@ describe("formatRecallContext", () => {
     description: "Fixed pg-deeplake SIGSEGV on sessions scan via row-count clamp",
     lastUpdate: "2026-06-18T00:00:00Z",
     score: 0.71,
-    mode: "semantic",
+    mode: "lexical",
   };
 
   it("attributes a teammate's hit with relative date + project", () => {
@@ -359,7 +300,7 @@ describe("formatRecallContext — injects verbatim facts from the summary (RECAL
       description: "Standardized a staging verification token.",
       lastUpdate: "2026-06-18T00:00:00Z",
       score: 0.7,
-      mode: "semantic",
+      mode: "lexical",
     };
     const out = formatRecallContext({ hit, currentUser: "sasun", memoryRoot: "~/.deeplake/memory", now });
     expect(out).toContain("QX7341-ZULU-STAGING"); // the exact, non-derivable fact reaches the model
@@ -367,181 +308,3 @@ describe("formatRecallContext — injects verbatim facts from the summary (RECAL
   });
 });
 
-describe("RECALL_THRESHOLD — default 0.55 + bounded env override", () => {
-  it("defaults to 0.55 when no override is set (looser 0.5 deferred, available via env)", () => {
-    // Read from the module's current value (set at import; no env override in CI).
-    expect(RECALL_THRESHOLD).toBe(0.55);
-  });
-
-  it("passesThreshold gates at the default", () => {
-    expect(passesThreshold(0.55)).toBe(true);
-    expect(passesThreshold(0.6)).toBe(true);
-    expect(passesThreshold(0.54)).toBe(false);
-  });
-
-  it("honors a valid HIVEMIND_RECALL_THRESHOLD override and falls back on a bad value", async () => {
-    const orig = process.env.HIVEMIND_RECALL_THRESHOLD;
-    try {
-      process.env.HIVEMIND_RECALL_THRESHOLD = "0.7"; // valid override branch
-      vi.resetModules();
-      let m = await import("../../src/hooks/shared/recall-gate.js");
-      expect(m.RECALL_THRESHOLD).toBe(0.7);
-
-      for (const bad of ["nonsense", "0", "1.5", "-0.2"]) { // each hits the fallback branch
-        process.env.HIVEMIND_RECALL_THRESHOLD = bad;
-        vi.resetModules();
-        m = await import("../../src/hooks/shared/recall-gate.js");
-        expect(m.RECALL_THRESHOLD).toBe(0.55);
-      }
-    } finally {
-      if (orig === undefined) delete process.env.HIVEMIND_RECALL_THRESHOLD;
-      else process.env.HIVEMIND_RECALL_THRESHOLD = orig;
-      vi.resetModules();
-    }
-  });
-});
-
-describe("withDeadline — bounds the synchronous recall path", () => {
-  it("resolves to the promise value when it beats the deadline", async () => {
-    const r = await withDeadline(Promise.resolve("ok"), 1000, "fallback");
-    expect(r).toBe("ok");
-  });
-
-  it("resolves to the fallback when the promise exceeds the deadline", async () => {
-    const slow = new Promise<string>((res) => setTimeout(() => res("late"), 50));
-    const r = await withDeadline(slow, 5, "skip");
-    expect(r).toBe("skip");
-  });
-
-  it("PROPAGATES a rejection (does not mask a failure as a timeout)", async () => {
-    // Pure deadline: a real error must surface distinctly, not become the
-    // fallback. The caller (findHit) is failure-isolated instead.
-    await expect(withDeadline(Promise.reject(new Error("boom")), 1000, "skip")).rejects.toThrow("boom");
-  });
-
-  it("with a non-positive deadline behaves exactly like the wrapped promise", async () => {
-    expect(await withDeadline(Promise.resolve("ok"), -1, "skip")).toBe("ok");
-    await expect(withDeadline(Promise.reject(new Error("x")), 0, "skip")).rejects.toThrow("x");
-  });
-});
-
-describe("recallTopHit — focused semantic query", () => {
-  const vec = [0.1, 0.2, 0.3];
-
-  it("builds a cosine-ranked query over the memory table and maps the top row", async () => {
-    let captured = "";
-    const query = async (sql: string) => {
-      captured = sql;
-      return [{
-        path: "/summaries/levon/s1.md", author: "levon", project: "indra",
-        description: "desc", last_update_date: "2026-06-18", score: 0.8,
-      }];
-    };
-    const hit = await recallTopHit(query, "org_memory", vec, { project: "indra", excludePath: "/summaries/sasun/mine.md", limit: 3 });
-    expect(captured).toContain("summary_embedding <#> ARRAY[");
-    expect(captured).toContain('FROM "org_memory"');
-    expect(captured).toContain("path LIKE '/summaries/%'"); // summaries only
-    expect(captured).toContain("ARRAY_LENGTH(summary_embedding, 1) > 0");
-    expect(captured).toContain("project = 'indra'"); // project option still supported
-    expect(captured).toContain("path <> '/summaries/sasun/mine.md'");
-    // deterministic order: score, then recency, then path (stable total order)
-    expect(captured).toContain("ORDER BY score DESC, last_update_date DESC, path ASC LIMIT 3");
-    expect(hit).toMatchObject({ author: "levon", project: "indra", score: 0.8, mode: "semantic" });
-  });
-
-  it("returns null when no rows match", async () => {
-    const hit = await recallTopHit(async () => [], "t", vec, {});
-    expect(hit).toBeNull();
-  });
-
-  it("coerces every missing row field to a safe default (no undefined in the hit)", async () => {
-    // Row carries only a score → mapTopRow must default path/author/project/
-    // summary/description/lastUpdate to "" (the ?? "" branches) rather than emit undefined.
-    const hit = await recallTopHit(async () => [{ score: 5 }], "t", vec, {});
-    expect(hit).toEqual({
-      path: "", author: "", project: "", summary: "", description: "", lastUpdate: "", score: 5, mode: "semantic",
-    });
-  });
-
-  it("selects the summary column so the excerpt can carry verbatim facts", async () => {
-    let captured = "";
-    await recallTopHit(async (sql) => { captured = sql; return []; }, "t", vec, {});
-    expect(captured).toContain("summary,"); // summary must be in the projection
-  });
-
-  it("returns null for a non-finite embedding (never builds a NULL-vector query)", async () => {
-    let called = false;
-    const hit = await recallTopHit(async () => { called = true; return []; }, "t", [0.1, NaN], {});
-    expect(hit).toBeNull();
-    expect(called).toBe(false);
-  });
-
-  it("omits project/exclude filters when not provided (org-wide fallback)", async () => {
-    let captured = "";
-    await recallTopHit(async (sql) => { captured = sql; return []; }, "t", vec, {});
-    expect(captured).not.toContain("project =");
-    expect(captured).not.toContain("path <>");
-  });
-
-  it("coerces a non-numeric score to 0", async () => {
-    const hit = await recallTopHit(
-      async () => [{ path: "/summaries/l/s.md", author: "l", project: "p", description: "d", last_update_date: "2026-06-18", score: "oops" }],
-      "t", vec, {},
-    );
-    expect(hit?.score).toBe(0);
-  });
-});
-
-describe("extractKeywords — lexical fallback keyword extraction", () => {
-  it("keeps salient/identifier tokens, drops stopwords and short tokens", () => {
-    const kw = extractKeywords("why does the parser throw a TypeError in column_streamers.hpp?");
-    expect(kw).toContain("parser");
-    expect(kw).toContain("typeerror");
-    expect(kw).toContain("column_streamers.hpp");
-    expect(kw).not.toContain("the");
-    expect(kw).not.toContain("why"); // stopword
-  });
-  it("de-dupes and caps the count", () => {
-    const kw = extractKeywords("cache cache cache redis redis storage storage provider bucket byoc extra", 4);
-    expect(kw.length).toBe(4);
-    expect(new Set(kw).size).toBe(kw.length);
-  });
-  it("returns few/no keywords for terse input (can't meet the lexical bar)", () => {
-    expect(extractKeywords("ok go").length).toBeLessThan(2);
-  });
-});
-
-describe("recordRecallEvent — always-on JSONL sink", () => {
-  let home: string;
-  beforeEach(() => { home = mkdtempSync(join(tmpdir(), "recall-ev-")); setFakeHome(home); });
-  afterEach(() => { clearFakeHome(); rmSync(home, { recursive: true, force: true }); });
-
-  it("appends a JSONL line with ts + event fields to ~/.deeplake/recall-events.jsonl", () => {
-    recordRecallEvent({ event: "injected", mode: "lexical", score: 5, author: "levon", teammate: true, project: "indra" }, "2026-06-21T00:00:00Z");
-    const obj = JSON.parse(readFileSync(join(home, ".deeplake", "recall-events.jsonl"), "utf-8").trim());
-    expect(obj).toMatchObject({
-      ts: "2026-06-21T00:00:00Z", event: "injected", mode: "lexical",
-      score: 5, author: "levon", teammate: true, project: "indra",
-    });
-  });
-
-  it("appends (not overwrites) across calls — one line per event", () => {
-    recordRecallEvent({ event: "none" }, "t1");
-    recordRecallEvent({ event: "injected", score: 3 }, "t2");
-    const lines = readFileSync(join(home, ".deeplake", "recall-events.jsonl"), "utf-8").trim().split("\n");
-    expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[1]).event).toBe("injected");
-  });
-
-  it("never throws when the path is unwritable (telemetry must not break the hook)", () => {
-    // Point home at an existing FILE so the `.deeplake` dir can't be created
-    // (ENOTDIR) — a deterministic, fast unwritable path. Do NOT use
-    // /proc/<missing>/... : recursive mkdir on a procfs path hangs on some
-    // kernels, which would wedge the whole test run (and CI).
-    const notADir = join(home, "home-is-a-file");
-    writeFileSync(notADir, "x");
-    setFakeHome(notADir);
-    expect(() => recordRecallEvent({ event: "none" })).not.toThrow();
-    expect(existsSync(join(notADir, ".deeplake", "recall-events.jsonl"))).toBe(false);
-  });
-});

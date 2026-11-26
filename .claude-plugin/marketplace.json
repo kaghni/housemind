@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Hivemind memory for Claude Code, stored in your own local Postgres (Housemind fork)",
-    "version": "0.7.148"
+    "version": "0.7.167"
   },
   "plugins": [
     {
       "name": "hivemind",
       "description": "Hivemind persistent memory with a local Postgres backend — captures session activity and provides cross-session memory search",
-      "version": "0.7.148",
+      "version": "0.7.167",
       "source": "./harnesses/claude-code",
       "homepage": "https://github.com/activeloopai/hivemind"
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // dist/src/hooks/wiki-worker.js
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync4, appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, rmSync } from "node:fs";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync4, statSync as statSync3, utimesSync, appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, rmSync } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // dist/src/hooks/wiki-worker-spawn.js
@@ -20,13 +20,8 @@ function shellFile(bin) {
 }
 
 // dist/src/hooks/wiki-worker-spawn.js
-var CLAUDE_FLAGS = [
-  "--no-session-persistence",
-  "--model",
-  "haiku",
-  "--permission-mode",
-  "bypassPermissions"
-];
+var CLAUDE_BASE_FLAGS = ["--no-session-persistence", "--model", "haiku"];
+var CLAUDE_BYPASS_FLAGS = ["--permission-mode", "bypassPermissions"];
 function permissionRulePath(absPath) {
   const win = /^([A-Za-z]):[\\/](.*)$/.exec(absPath);
   if (win)
@@ -67,12 +62,23 @@ function scopedClaudeFlags(scope) {
 function quoteForShell(arg) {
   return arg === "" || /[\s()"&|<>^]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
 }
-function buildClaudeInvocation(claudeBin, prompt, scope) {
-  const flags = scope ? scopedClaudeFlags(scope) : [...CLAUDE_FLAGS];
+function permissionFlags(grants, quotePaths = false) {
+  if (!grants)
+    return [...CLAUDE_BYPASS_FLAGS];
+  const flags = [];
+  for (const dir of grants.addDirs ?? [])
+    flags.push("--add-dir", quotePaths ? `"${dir}"` : dir);
+  if (grants.allowedTools?.length)
+    flags.push("--allowedTools", ...grants.allowedTools);
+  return flags.length > 0 ? flags : [...CLAUDE_BYPASS_FLAGS];
+}
+function buildClaudeInvocation(claudeBin, prompt, grants) {
+  const scope = grants && "write" in grants ? grants : void 0;
+  const plainGrants = scope ? void 0 : grants;
   if (binNeedsShell(claudeBin)) {
     return {
       file: shellFile(claudeBin),
-      args: ["-p", ...scope ? flags.map(quoteForShell) : flags],
+      args: ["-p", ...scope ? scopedClaudeFlags(scope).map(quoteForShell) : [...CLAUDE_BASE_FLAGS, ...permissionFlags(plainGrants, true)]],
       // windowsHide: the wiki worker is a detached, console-less process, so
       // without CREATE_NO_WINDOW Windows allocates a visible console window
       // (titled after the CLI exe) for the child. No-op on POSIX.
@@ -81,7 +87,7 @@ function buildClaudeInvocation(claudeBin, prompt, scope) {
   }
   return {
     file: claudeBin,
-    args: ["-p", prompt, ...flags],
+    args: ["-p", prompt, ...scope ? scopedClaudeFlags(scope) : [...CLAUDE_BASE_FLAGS, ...permissionFlags(plainGrants)]],
     options: { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
   };
 }
@@ -324,6 +330,28 @@ function truncateUtf8(s, maxBytes) {
   const decoder = new TextDecoder("utf-8", { fatal: false });
   return decoder.decode(buf.subarray(0, maxBytes)).replace(/�+$/, "");
 }
+var SUMMARY_BACKDATE_MS = 6e4;
+function markSummaryUnwritten(path, fs) {
+  if (!fs.existsSync(path))
+    return { mtimeMs: 0, trusted: true };
+  const sentinel = new Date(Date.now() - SUMMARY_BACKDATE_MS);
+  try {
+    fs.utimesSync(path, sentinel, sentinel);
+    const mtimeMs = fs.statSync(path).mtimeMs;
+    return { mtimeMs, trusted: Math.abs(mtimeMs - sentinel.getTime()) < 2e3 };
+  } catch {
+    return { mtimeMs: 0, trusted: false };
+  }
+}
+function summaryWasWritten(path, baseline, contentChanged, fs) {
+  if (!baseline.trusted)
+    return contentChanged;
+  try {
+    return fs.statSync(path).mtimeMs !== baseline.mtimeMs;
+  } catch {
+    return contentChanged;
+  }
+}
 
 // dist/src/hooks/shared/redact.js
 var MASK = "********";
@@ -448,14 +476,19 @@ var RULES = [
   // Credentials embedded in a URL: `scheme://user:password@host`.
   { re: /([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s:/@]+)(@)/gi, replace: `$1${MASK}$3` },
   // ── 4. Generic labeled assignments ───────────────────────────────────────
+  // A trailing run of backslashes stays outside the mask when a quote follows:
+  // every capturer redacts the JSON-serialized entry, where a value followed
+  // by an escaped quote reads `...VALUE\\"`. Masking that backslash left
+  // `********""` behind, invalid JSON that the queue then stored as an opaque
+  // raw_message. Backslashes anywhere else are part of the value and masked.
   {
-    re: new RegExp(`((?:${SECRET_KEY_WORDS})(?![A-Za-z0-9])["']?\\s*[:=]\\s*["']?)([^\\s"',;{}()\\[\\]]{1,})`, "gi"),
-    replace: (match, keep, value) => NON_SECRET_VALUE.test(value) ? match : `${keep}${MASK}`
+    re: new RegExp(`((?:${SECRET_KEY_WORDS})(?![A-Za-z0-9])["']?\\s*[:=]\\s*["']?)([^\\s"',;{}()\\[\\]]{1,})(?=(["']?))`, "gi"),
+    replace: (match, keep, value, quote) => maskBeforeQuote(match, keep, "", value, quote)
   },
   // CLI-flag form: `--password VALUE` / `-p=VALUE`.
   {
-    re: /(--?(?:password|passwd|pwd|token|secret|api[_-]?key)[\s=]+)(["']?)([^\s"']{1,})/gi,
-    replace: (match, keep, quote, value) => NON_SECRET_VALUE.test(value) ? match : `${keep}${quote}${MASK}`
+    re: /(--?(?:password|passwd|pwd|token|secret|api[_-]?key)[\s=]+)(["']?)([^\s"']{1,})(?=(["']?))/gi,
+    replace: (match, keep, open, value, quote) => maskBeforeQuote(match, keep, open, value, quote)
   },
   // ── 5. High-entropy backstop for bare, unlabeled secrets ─────────────────
   // A random-looking token with no known prefix and no labeling key (e.g. an
@@ -469,6 +502,14 @@ var RULES = [
     replace: (m) => looksLikeSecret(m) ? MASK : m
   }
 ];
+function maskBeforeQuote(match, keep, open, value, quote) {
+  const run = quote ? value.match(/\\+$/)?.[0].length ?? 0 : 0;
+  const escape = run % 2 === 1 && run < value.length ? "\\" : "";
+  const secret = value.slice(0, value.length - escape.length);
+  if (NON_SECRET_VALUE.test(secret))
+    return match;
+  return `${keep}${open}${MASK}${escape}`;
+}
 function redactSecrets(text) {
   if (!text)
     return text;
@@ -1265,6 +1306,7 @@ async function main() {
     wlog("running claude -p");
     let execSucceeded = false;
     const summaryBeforeExec = existsSync4(tmpSummary) ? readFileSync5(tmpSummary, "utf-8") : null;
+    const summaryBaseline = markSummaryUnwritten(tmpSummary, { existsSync: existsSync4, utimesSync, statSync: statSync3 });
     try {
       const inv = buildClaudeInvocation(cfg.claudeBin, prompt, { read: [tmpJsonl, tmpSummary], write: tmpSummary });
       execFileSync2(inv.file, inv.args, {
@@ -1287,6 +1329,10 @@ async function main() {
       const summaryChanged = summaryBeforeExec === null ? raw.trim().length > 0 : raw !== summaryBeforeExec;
       if (!execSucceeded) {
         wlog(summaryChanged ? "claude -p failed after a partial summary write; skipping upload to avoid advancing the offset" : "claude -p failed without producing a new summary; skipping upload");
+        return;
+      }
+      if (!summaryWasWritten(tmpSummary, summaryBaseline, summaryChanged, { statSync: statSync3 })) {
+        wlog("claude -p exited 0 but never wrote the summary; skipping upload to avoid advancing the offset");
         return;
       }
       if (raw.trim()) {

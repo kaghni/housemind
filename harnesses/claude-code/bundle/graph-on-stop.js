@@ -183,7 +183,7 @@ async function main(deps = {}) {
   }
   logToFile(ctx.cwd, `lock: ${lock.reason}`);
   try {
-    const runBuildFn = deps.runBuildCommand ?? (await import("./graph-chunks/graph-3XNZSZVK.js")).runBuildCommand;
+    const runBuildFn = deps.runBuildCommand ?? (await import("./graph-chunks/graph-4OHY4Z5Z.js")).runBuildCommand;
     await runBuildFn(["--trigger", "session-end"]);
   } catch (err) {
     logToFile(ctx.cwd, `build threw: ${err instanceof Error ? err.message : String(err)}`);

@@ -80,7 +80,12 @@ const ccHooks = [
   { entry: "dist/src/hooks/session-start-setup.js", out: "session-start-setup" },
   { entry: "dist/src/hooks/session-notifications.js", out: "session-notifications" },
   { entry: "dist/src/hooks/capture.js", out: "capture" },
-  { entry: "dist/src/hooks/recall.js", out: "recall" },
+  // Local proactive recall (src/recall/): two hot-path hooks that only read
+  // the local index, plus the detached worker that syncs it.
+  { entry: "dist/src/hooks/recall-on-prompt.js", out: "recall-on-prompt" },
+  { entry: "dist/src/hooks/recall-on-failure.js", out: "recall-on-failure" },
+  { entry: "dist/src/hooks/recall-sync-worker.js", out: "recall-sync-worker" },
+  { entry: "dist/src/hooks/capture-recovery-worker.js", out: "capture-recovery-worker" },
   { entry: "dist/src/hooks/pre-tool-use.js", out: "pre-tool-use" },
   { entry: "dist/src/hooks/session-end.js", out: "session-end" },
   { entry: "dist/src/hooks/plugin-cache-gc.js", out: "plugin-cache-gc" },
@@ -654,7 +659,6 @@ const openclawGraphWorkerDefine = {
     "process.env.HIVEMIND_SKILLS_TABLE": "globalThis.__hivemind_tuning__.HIVEMIND_SKILLS_TABLE",
     "process.env.HIVEMIND_RULES_TABLE": "globalThis.__hivemind_tuning__.HIVEMIND_RULES_TABLE",
     "process.env.HIVEMIND_GOALS_TABLE": "globalThis.__hivemind_tuning__.HIVEMIND_GOALS_TABLE",
-    "process.env.HIVEMIND_KPIS_TABLE": "globalThis.__hivemind_tuning__.HIVEMIND_KPIS_TABLE",
     "process.env.HIVEMIND_MEMORY_PATH": "globalThis.__hivemind_tuning__.HIVEMIND_MEMORY_PATH",
     "process.env.HIVEMIND_GRAPH_PUSH": "globalThis.__hivemind_tuning__.HIVEMIND_GRAPH_PUSH",
     "process.env.HIVEMIND_GRAPHS_HOME": "globalThis.__hivemind_tuning__.HIVEMIND_GRAPHS_HOME",

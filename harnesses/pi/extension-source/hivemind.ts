@@ -70,6 +70,20 @@ interface Creds {
   // sees `undefined !== false` and runs the update even when the user
   // has explicitly run `hivemind autoupdate off`.
   autoupdate?: boolean;
+  // Mirrors Credentials.workspaceAliases: orgId -> lower-cased name/id -> id,
+  // learned by the other harnesses' SessionStart. The API only accepts
+  // workspace ids in its URLs; see resolveWorkspaceRef in auth-creds.ts.
+  workspaceAliases?: Record<string, Record<string, string>>;
+}
+
+// Inline copy of resolveWorkspaceRef (src/commands/auth-creds.ts) — keep in
+// lockstep. Own-property lookups only; "default" is never rewritten.
+function resolveWorkspaceRef(aliases: Creds["workspaceAliases"], orgId: string, ref: string): string {
+  if (ref === "default") return ref;
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : undefined;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : undefined;
+  return typeof id === "string" ? id : ref;
 }
 
 function loadCreds(): Creds | null {
@@ -87,6 +101,7 @@ function loadCreds(): Creds | null {
       workspaceId: parsed.workspaceId ?? "default",
       userName: parsed.userName ?? "unknown",
       autoupdate: parsed.autoupdate,
+      workspaceAliases: parsed.workspaceAliases,
     };
   } catch {
     return null;
@@ -135,7 +150,8 @@ function applyDirConfig(creds: Creds, cwd: string): { creds: Creds; collect: boo
   const envWs = process.env.HIVEMIND_WORKSPACE_ID;
   const baseOrgId = envOrgId || creds.orgId;
   const baseOrgName = envOrgId ? (creds.orgName ?? envOrgId) : creds.orgName;
-  const baseWs = envWs || creds.workspaceId;
+  const rawWs = envWs || creds.workspaceId;
+  const baseWs = resolveWorkspaceRef(creds.workspaceAliases, baseOrgId, rawWs);
   const withEnv: Creds = { ...creds, orgId: baseOrgId, orgName: baseOrgName, workspaceId: baseWs };
 
   const dir = findHivemindDir(cwd || process.cwd());
@@ -144,7 +160,9 @@ function applyDirConfig(creds: Creds, cwd: string): { creds: Creds; collect: boo
   // The file may fill only fields NOT pinned by an env var.
   const orgId = envOrgId ? baseOrgId : (dir.orgId ?? baseOrgId);
   const orgName = envOrgId ? baseOrgName : (dir.orgName ?? dir.orgId ?? baseOrgName);
-  const workspaceId = envWs ? baseWs : (dir.workspaceId ?? baseWs);
+  // Resolve against the FINAL org: a `.hivemind` may route the org while the
+  // env var locks the workspace reference.
+  const workspaceId = resolveWorkspaceRef(creds.workspaceAliases, orgId, envWs ? rawWs : (dir.workspaceId ?? rawWs));
   const routed = orgId !== baseOrgId || workspaceId !== baseWs; // .hivemind changed it
   return { creds: { ...withEnv, orgId, orgName, workspaceId }, collect: true, routed };
 }
@@ -1323,7 +1341,7 @@ const PI_SKILLIFY_COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: "hivemind skillify pull --user <email>",         desc: "only skills authored by that user" },
   { cmd: "hivemind skillify pull --users <a,b,c>",        desc: "only skills from those authors" },
   { cmd: "hivemind skillify pull --all-users",            desc: 'explicit "no author filter" (default)' },
-  { cmd: "hivemind skillify pull --to <project|global>",  desc: "install location (project=cwd/.claude/skills, global=~/.claude/skills)" },
+  { cmd: "hivemind skillify pull --to <project|global>",  desc: "install location (project=cwd/.claude/skills, global=~/.claude/skills, linked for Codex/Hermes/pi)" },
   { cmd: "hivemind skillify pull --dry-run",              desc: "preview without touching disk" },
   { cmd: "hivemind skillify pull --force",                desc: "overwrite local files even if up-to-date (creates .bak)" },
   { cmd: "hivemind skillify pull <skill-name>",           desc: "pull only that one skill (combines with --user)" },
@@ -1334,6 +1352,9 @@ const PI_SKILLIFY_COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: "hivemind skillify unpull --user <email>",       desc: "remove only that author's pulls" },
   { cmd: "hivemind skillify unpull --not-mine",           desc: "remove all pulls except your own" },
   { cmd: "hivemind skillify unpull --dry-run",            desc: "preview without touching disk" },
+  { cmd: "hivemind skillify dedupe",                      desc: "one skill per name: remove pulled <name>--<you> copies of your own skills, merge same-name skills from several authors in the org table into one" },
+  { cmd: "hivemind skillify dedupe --no-merge",           desc: "only remove own copies; no cross-author merge" },
+  { cmd: "hivemind skillify dedupe --dry-run",            desc: "preview without touching the table or disk" },
   { cmd: "hivemind skillify scope <me|team|org>",         desc: "sharing scope for newly mined skills" },
   { cmd: "hivemind skillify install <project|global>",    desc: "default install location for new skills" },
   { cmd: "hivemind skillify promote <skill-name>",        desc: "move a project skill to the global location" },

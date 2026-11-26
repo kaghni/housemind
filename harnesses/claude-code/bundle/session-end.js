@@ -18,9 +18,9 @@ function readStdin() {
 }
 
 // dist/src/config.js
-import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { homedir, userInfo } from "node:os";
+import { readFileSync as readFileSync2, existsSync } from "node:fs";
+import { join as join2 } from "node:path";
+import { homedir as homedir2, userInfo } from "node:os";
 
 // dist/src/utils/api-url.js
 var DEFAULT_API_URL = "http://127.0.0.1:8787";
@@ -44,14 +44,30 @@ function remoteRefusedMessage(apiUrl) {
   return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
 }
 
+// dist/src/commands/auth-creds.js
+import { readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+function lookupWorkspaceAlias(aliases, orgId, ref) {
+  const org = aliases && Object.prototype.hasOwnProperty.call(aliases, orgId) ? aliases[orgId] : void 0;
+  const key = ref.toLowerCase();
+  const id = org && Object.prototype.hasOwnProperty.call(org, key) ? org[key] : void 0;
+  return typeof id === "string" ? id : void 0;
+}
+function resolveWorkspaceRef(aliases, orgId, ref) {
+  if (ref === "default")
+    return ref;
+  return lookupWorkspaceAlias(aliases, orgId, ref) ?? ref;
+}
+
 // dist/src/config.js
 function loadConfig() {
-  const home = homedir();
-  const credPath = join(home, ".deeplake", "credentials.json");
+  const home = homedir2();
+  const credPath = join2(home, ".deeplake", "credentials.json");
   let creds = null;
   if (existsSync(credPath)) {
     try {
-      creds = JSON.parse(readFileSync(credPath, "utf-8"));
+      creds = JSON.parse(readFileSync2(credPath, "utf-8"));
     } catch {
       return null;
     }
@@ -73,7 +89,10 @@ function loadConfig() {
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
-    workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
+    // The API only accepts workspace IDS in its URLs, but the env var is
+    // documented (and typed by users) as a name. Map through the aliases
+    // SessionStart learned so a name never reaches the wire.
+    workspaceId: resolveWorkspaceRef(creds?.workspaceAliases, orgId, process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default"),
     apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
@@ -83,14 +102,11 @@ function loadConfig() {
     // override convention (memory_test / sessions_test → goals_test, etc.)
     // documented in CLAUDE.md.
     rulesTableName: process.env.HIVEMIND_RULES_TABLE ?? "hivemind_rules",
-    // Goals + KPIs (refined design — VFS path classifier maps
+    // Goals (VFS path classifier maps
     //   memory/goal/<user>/<status>/<uuid>.md → hivemind_goals row
-    //   memory/kpi/<uuid>/<kpi_id>.md → hivemind_kpis row
     // See src/shell/deeplake-fs.ts for the translation logic and
-    // GOALS_COLUMNS / KPIS_COLUMNS in deeplake-schema.ts for the
-    // table shape.
+    // GOALS_COLUMNS in deeplake-schema.ts for the table shape).
     goalsTableName: process.env.HIVEMIND_GOALS_TABLE ?? "hivemind_goals",
-    kpisTableName: process.env.HIVEMIND_KPIS_TABLE ?? "hivemind_kpis",
     // Per-file documentation kept fresh on code deltas. INSERT-only
     // version-bumped table (see DOCS_COLUMNS in deeplake-schema.ts).
     // Phase 1: written/read through the `hivemind docs` CLI + worker via the
@@ -99,22 +115,23 @@ function loadConfig() {
     // UPDATE-or-INSERT path (which is vulnerable to UPDATE-coalescing).
     docsTableName: process.env.HIVEMIND_DOCS_TABLE ?? "hivemind_docs",
     codebaseTableName: process.env.HIVEMIND_CODEBASE_TABLE ?? "codebase",
-    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join(home, ".deeplake", "memory")
+    workspaceAliases: creds?.workspaceAliases,
+    memoryPath: process.env.HIVEMIND_MEMORY_PATH ?? join2(home, ".deeplake", "memory")
   };
 }
 
 // dist/src/dir-config.js
-import { readFileSync as readFileSync2 } from "node:fs";
-import { dirname, join as join2, resolve } from "node:path";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { dirname, join as join3, resolve } from "node:path";
 var DIR_CONFIG_FILENAMES = [".hivemind.local", ".hivemind"];
 function findDirConfig(startDir, stopAt) {
   let dir = resolve(startDir);
   const boundary = stopAt ? resolve(stopAt) : null;
   for (; ; ) {
     for (const name of DIR_CONFIG_FILENAMES) {
-      const candidate = join2(dir, name);
+      const candidate = join3(dir, name);
       try {
-        const raw = parseDirConfig(readFileSync2(candidate, "utf-8"));
+        const raw = parseDirConfig(readFileSync3(candidate, "utf-8"));
         if (raw)
           return { path: candidate, raw };
       } catch {
@@ -155,21 +172,23 @@ function resolveDirConfig(base, cwd, envOverride) {
   if (!found)
     return { config: base, collect: true, found: null };
   const orgLocked = !!(envOverride ? envOverride.HIVEMIND_ORG_ID : process.env.HIVEMIND_ORG_ID);
-  const wsLocked = !!(envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID);
+  const envWs = envOverride ? envOverride.HIVEMIND_WORKSPACE_ID : process.env.HIVEMIND_WORKSPACE_ID;
+  const orgId = orgLocked ? base.orgId : found.raw.orgId ?? base.orgId;
+  const wsRef = envWs || found.raw.workspaceId || base.workspaceId;
   const config = {
     ...base,
-    orgId: orgLocked ? base.orgId : found.raw.orgId ?? base.orgId,
+    orgId,
     orgName: orgLocked ? base.orgName : found.raw.orgName ?? found.raw.orgId ?? base.orgName,
-    workspaceId: wsLocked ? base.workspaceId : found.raw.workspaceId ?? base.workspaceId
+    workspaceId: resolveWorkspaceRef(base.workspaceAliases, orgId, wsRef)
   };
   return { config, collect: found.raw.collect !== false, found };
 }
 
 // dist/src/utils/debug.js
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname as dirname2, join as join3 } from "node:path";
-import { homedir as homedir2 } from "node:os";
-var LOG = join3(homedir2(), ".deeplake", "hook-debug.log");
+import { appendFileSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { dirname as dirname2, join as join4 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+var LOG = join4(homedir3(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -180,7 +199,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync(dirname2(LOG), { recursive: true });
+    mkdirSync2(dirname2(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -189,20 +208,20 @@ function log(tag, msg) {
 
 // dist/src/hooks/spawn-wiki-worker.js
 import { fileURLToPath } from "node:url";
-import { dirname as dirname4, join as join7 } from "node:path";
-import { writeFileSync, mkdirSync as mkdirSync3 } from "node:fs";
-import { homedir as homedir4, tmpdir } from "node:os";
+import { dirname as dirname4, join as join8 } from "node:path";
+import { writeFileSync as writeFileSync2, mkdirSync as mkdirSync4 } from "node:fs";
+import { homedir as homedir5, tmpdir } from "node:os";
 
 // dist/src/utils/wiki-log.js
-import { mkdirSync as mkdirSync2, appendFileSync as appendFileSync2 } from "node:fs";
-import { join as join4 } from "node:path";
+import { mkdirSync as mkdirSync3, appendFileSync as appendFileSync2 } from "node:fs";
+import { join as join5 } from "node:path";
 function makeWikiLogger(hooksDir, filename = "deeplake-wiki.log") {
-  const path = join4(hooksDir, filename);
+  const path = join5(hooksDir, filename);
   return {
     path,
     log(msg) {
       try {
-        mkdirSync2(hooksDir, { recursive: true });
+        mkdirSync3(hooksDir, { recursive: true });
         appendFileSync2(path, `[${utcTimestamp()}] ${msg}
 `);
       } catch {
@@ -212,18 +231,18 @@ function makeWikiLogger(hooksDir, filename = "deeplake-wiki.log") {
 }
 
 // dist/src/utils/version-check.js
-import { readFileSync as readFileSync3 } from "node:fs";
-import { dirname as dirname3, join as join5 } from "node:path";
+import { readFileSync as readFileSync4 } from "node:fs";
+import { dirname as dirname3, join as join6 } from "node:path";
 function getInstalledVersion(bundleDir, pluginManifestDir) {
   try {
-    const pluginJson = join5(bundleDir, "..", pluginManifestDir, "plugin.json");
-    const plugin = JSON.parse(readFileSync3(pluginJson, "utf-8"));
+    const pluginJson = join6(bundleDir, "..", pluginManifestDir, "plugin.json");
+    const plugin = JSON.parse(readFileSync4(pluginJson, "utf-8"));
     if (plugin.version)
       return plugin.version;
   } catch {
   }
   try {
-    const stamp = readFileSync3(join5(bundleDir, "..", ".hivemind_version"), "utf-8").trim();
+    const stamp = readFileSync4(join6(bundleDir, "..", ".hivemind_version"), "utf-8").trim();
     if (stamp)
       return stamp;
   } catch {
@@ -238,9 +257,9 @@ function getInstalledVersion(bundleDir, pluginManifestDir) {
   ]);
   let dir = bundleDir;
   for (let i = 0; i < 5; i++) {
-    const candidate = join5(dir, "package.json");
+    const candidate = join6(dir, "package.json");
     try {
-      const pkg = JSON.parse(readFileSync3(candidate, "utf-8"));
+      const pkg = JSON.parse(readFileSync4(candidate, "utf-8"));
       if (HIVEMIND_PKG_NAMES.has(pkg.name) && pkg.version)
         return pkg.version;
     } catch {
@@ -281,8 +300,8 @@ function projectNameFromCwd(cwd) {
 
 // dist/src/utils/resolve-cli-bin.js
 import { execFileSync } from "node:child_process";
-import { homedir as homedir3 } from "node:os";
-import { join as join6 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+import { join as join7 } from "node:path";
 function resolveCliBin(cli, fallback) {
   const isWin = process.platform === "win32";
   try {
@@ -303,13 +322,13 @@ function resolveCliBin(cli, fallback) {
   }
   if (fallback !== void 0)
     return fallback;
-  const local = join6(homedir3(), ".claude", "local", cli);
+  const local = join7(homedir4(), ".claude", "local", cli);
   return isWin ? `${local}.cmd` : local;
 }
 
 // dist/src/hooks/spawn-wiki-worker.js
-var HOME = homedir4();
-var wikiLogger = makeWikiLogger(join7(HOME, ".claude", "hooks"));
+var HOME = homedir5();
+var wikiLogger = makeWikiLogger(join8(HOME, ".claude", "hooks"));
 var WIKI_LOG = wikiLogger.path;
 var WIKI_PROMPT_TEMPLATE = `You are building a personal wiki from a coding session. Your goal is to extract every piece of knowledge \u2014 entities, decisions, relationships, and facts \u2014 into a structured, searchable wiki entry. Think of this as building a knowledge graph, not writing a summary.
 
@@ -355,6 +374,9 @@ Examples:
 "- The staging verification token is QX7341-ZULU-STAGING (set in config key auth.staging_token)"
 "- DEEPLAKE_SNAPSHOT_RESTORE_ON_CLAIM was flipped from 1 to 0 to stop the eviction race">
 
+## Errors & Fixes
+<For each error the session hit AND resolved: one bullet with the error line quoted VERBATIM as the tool printed it (no paths, no secrets), then its root cause, then the fix. Format: "- '<exact error line>' \u2014 cause: <why> \u2014 fix: <what resolved it>". Only errors that were actually fixed; if none, write: none>
+
 ## Files Modified
 <bullet list: path (new/modified/deleted) \u2014 what changed>
 
@@ -376,11 +398,11 @@ function findClaudeBin() {
 function spawnWikiWorker(opts) {
   const { config, sessionId, cwd, bundleDir, reason } = opts;
   const projectName = projectNameFromCwd(cwd);
-  const tmpDir = join7(tmpdir(), `deeplake-wiki-${sessionId}-${Date.now()}`);
-  mkdirSync3(tmpDir, { recursive: true });
+  const tmpDir = join8(tmpdir(), `deeplake-wiki-${sessionId}-${Date.now()}`);
+  mkdirSync4(tmpDir, { recursive: true });
   const pluginVersion = getInstalledVersion(bundleDir, ".claude-plugin") ?? "";
-  const configFile = join7(tmpDir, "config.json");
-  writeFileSync(configFile, JSON.stringify({
+  const configFile = join8(tmpDir, "config.json");
+  writeFileSync2(configFile, JSON.stringify({
     apiUrl: config.apiUrl,
     token: config.token,
     orgId: config.orgId,
@@ -396,11 +418,11 @@ function spawnWikiWorker(opts) {
     tmpDir,
     claudeBin: findClaudeBin(),
     wikiLog: WIKI_LOG,
-    hooksDir: join7(HOME, ".claude", "hooks"),
+    hooksDir: join8(HOME, ".claude", "hooks"),
     promptTemplate: WIKI_PROMPT_TEMPLATE
   }));
   wikiLog(`${reason}: spawning summary worker for ${sessionId}`);
-  const workerPath = join7(bundleDir, "wiki-worker.js");
+  const workerPath = join8(bundleDir, "wiki-worker.js");
   spawnDetachedNodeWorker(workerPath, [configFile]);
   wikiLog(`${reason}: spawned summary worker for ${sessionId}`);
 }
@@ -409,9 +431,9 @@ function bundleDirFromImportMeta(importMetaUrl) {
 }
 
 // dist/src/hooks/summary-state.js
-import { readFileSync as readFileSync4, writeFileSync as writeFileSync2, writeSync, mkdirSync as mkdirSync4, existsSync as existsSync2, unlinkSync, openSync, closeSync, statSync } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join8 } from "node:path";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, writeSync, mkdirSync as mkdirSync5, existsSync as existsSync2, unlinkSync as unlinkSync2, openSync, closeSync, statSync } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join9 } from "node:path";
 
 // dist/src/utils/atomic-write.js
 import { renameSync as fsRenameSync, unlinkSync as fsUnlinkSync } from "node:fs";
@@ -419,35 +441,35 @@ import { resolve as resolve2, relative, isAbsolute } from "node:path";
 
 // dist/src/hooks/summary-state.js
 var dlog = (msg) => log("summary-state", msg);
-var STATE_DIR = join8(homedir5(), ".claude", "hooks", "summary-state");
+var STATE_DIR = join9(homedir6(), ".claude", "hooks", "summary-state");
 var YIELD_BUF = new Int32Array(new SharedArrayBuffer(4));
 function lockPath(sessionId) {
-  return join8(STATE_DIR, `${sessionId}.lock`);
+  return join9(STATE_DIR, `${sessionId}.lock`);
 }
 function endedMarkerPath(sessionId) {
-  return join8(STATE_DIR, `${sessionId}.ended`);
+  return join9(STATE_DIR, `${sessionId}.ended`);
 }
 function markSessionEnded(sessionId) {
   try {
-    mkdirSync4(STATE_DIR, { recursive: true });
-    writeFileSync2(endedMarkerPath(sessionId), String(Date.now()));
+    mkdirSync5(STATE_DIR, { recursive: true });
+    writeFileSync3(endedMarkerPath(sessionId), String(Date.now()));
   } catch (e) {
     dlog(`markSessionEnded failed for ${sessionId}: ${e.message}`);
   }
 }
 function tryAcquireLock(sessionId, maxAgeMs = 10 * 60 * 1e3) {
-  mkdirSync4(STATE_DIR, { recursive: true });
+  mkdirSync5(STATE_DIR, { recursive: true });
   const p = lockPath(sessionId);
   if (existsSync2(p)) {
     try {
-      const ageMs = Date.now() - parseInt(readFileSync4(p, "utf-8"), 10);
+      const ageMs = Date.now() - parseInt(readFileSync5(p, "utf-8"), 10);
       if (Number.isFinite(ageMs) && ageMs < maxAgeMs)
         return false;
     } catch (readErr) {
       dlog(`lock file unreadable for ${sessionId}, treating as stale: ${readErr.message}`);
     }
     try {
-      unlinkSync(p);
+      unlinkSync2(p);
     } catch (unlinkErr) {
       dlog(`could not unlink stale lock for ${sessionId}: ${unlinkErr.message}`);
       return false;
@@ -469,7 +491,7 @@ function tryAcquireLock(sessionId, maxAgeMs = 10 * 60 * 1e3) {
 }
 function releaseLock(sessionId) {
   try {
-    unlinkSync(lockPath(sessionId));
+    unlinkSync2(lockPath(sessionId));
   } catch (e) {
     if (e?.code !== "ENOENT") {
       dlog(`releaseLock unlink failed for ${sessionId}: ${e.message}`);
@@ -478,19 +500,19 @@ function releaseLock(sessionId) {
 }
 
 // dist/src/hooks/session-event-cache.js
-import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync5, readFileSync as readFileSync5, readdirSync, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join9 } from "node:path";
-var CACHE_DIR = join9(homedir6(), ".claude", "hooks", "session-cache");
+import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync6, readdirSync, statSync as statSync2, unlinkSync as unlinkSync3 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { join as join10 } from "node:path";
+var CACHE_DIR = join10(homedir7(), ".claude", "hooks", "session-cache");
 function pruneStaleSessionEventCaches(ttlMs = 14 * 24 * 3600 * 1e3, now = Date.now()) {
   try {
     for (const name of readdirSync(CACHE_DIR)) {
       if (!name.endsWith(".jsonl"))
         continue;
-      const p = join9(CACHE_DIR, name);
+      const p = join10(CACHE_DIR, name);
       try {
         if (now - statSync2(p).mtimeMs > ttlMs)
-          unlinkSync2(p);
+          unlinkSync3(p);
       } catch {
       }
     }
@@ -500,15 +522,21 @@ function pruneStaleSessionEventCaches(ttlMs = 14 * 24 * 3600 * 1e3, now = Date.n
 
 // dist/src/skillify/spawn-skillify-worker.js
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { dirname as dirname5, join as join11 } from "node:path";
-import { writeFileSync as writeFileSync3, mkdirSync as mkdirSync6, appendFileSync as appendFileSync4, chmodSync } from "node:fs";
-import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
+import { dirname as dirname6, join as join13 } from "node:path";
+import { writeFileSync as writeFileSync4, mkdirSync as mkdirSync7, appendFileSync as appendFileSync4, chmodSync } from "node:fs";
+import { homedir as homedir9, tmpdir as tmpdir2 } from "node:os";
 
 // dist/src/skillify/gate-runner.js
 import { existsSync as existsSync3 } from "node:fs";
+
+// dist/src/hooks/wiki-worker-spawn.js
+import { realpathSync } from "node:fs";
+import { basename as basename2, dirname as dirname5, join as join11 } from "node:path";
+
+// dist/src/skillify/gate-runner.js
 import { createRequire } from "node:module";
-import { homedir as homedir7 } from "node:os";
-import { join as join10 } from "node:path";
+import { homedir as homedir8 } from "node:os";
+import { join as join12 } from "node:path";
 var requireForCp = createRequire(import.meta.url);
 var { execFileSync: runChildProcess } = requireForCp("node:child_process");
 var inheritedEnv = process;
@@ -520,7 +548,7 @@ function firstExistingPath(candidates) {
   return null;
 }
 function findAgentBin(agent) {
-  const home = homedir7();
+  const home = homedir8();
   switch (agent) {
     // /usr/bin/<name> is included in every candidate list — that's the
     // common Linux package-manager install path (apt, dnf, pacman). Old
@@ -529,54 +557,54 @@ function findAgentBin(agent) {
     // #170 caught the gap.
     case "claude_code":
       return firstExistingPath([
-        join10(home, ".claude", "local", "claude"),
+        join12(home, ".claude", "local", "claude"),
         "/usr/local/bin/claude",
         "/usr/bin/claude",
-        join10(home, ".npm-global", "bin", "claude"),
-        join10(home, ".local", "bin", "claude"),
+        join12(home, ".npm-global", "bin", "claude"),
+        join12(home, ".local", "bin", "claude"),
         "/opt/homebrew/bin/claude"
-      ]) ?? join10(home, ".claude", "local", "claude");
+      ]) ?? join12(home, ".claude", "local", "claude");
     case "codex":
       return firstExistingPath([
         "/usr/local/bin/codex",
         "/usr/bin/codex",
-        join10(home, ".npm-global", "bin", "codex"),
-        join10(home, ".local", "bin", "codex"),
+        join12(home, ".npm-global", "bin", "codex"),
+        join12(home, ".local", "bin", "codex"),
         "/opt/homebrew/bin/codex"
       ]) ?? "/usr/local/bin/codex";
     case "cursor":
       return firstExistingPath([
         "/usr/local/bin/cursor-agent",
         "/usr/bin/cursor-agent",
-        join10(home, ".npm-global", "bin", "cursor-agent"),
-        join10(home, ".local", "bin", "cursor-agent"),
+        join12(home, ".npm-global", "bin", "cursor-agent"),
+        join12(home, ".local", "bin", "cursor-agent"),
         "/opt/homebrew/bin/cursor-agent"
       ]) ?? "/usr/local/bin/cursor-agent";
     case "hermes":
       return firstExistingPath([
-        join10(home, ".local", "bin", "hermes"),
+        join12(home, ".local", "bin", "hermes"),
         "/usr/local/bin/hermes",
         "/usr/bin/hermes",
-        join10(home, ".npm-global", "bin", "hermes"),
+        join12(home, ".npm-global", "bin", "hermes"),
         "/opt/homebrew/bin/hermes"
-      ]) ?? join10(home, ".local", "bin", "hermes");
+      ]) ?? join12(home, ".local", "bin", "hermes");
     case "pi":
       return firstExistingPath([
-        join10(home, ".local", "bin", "pi"),
+        join12(home, ".local", "bin", "pi"),
         "/usr/local/bin/pi",
         "/usr/bin/pi",
-        join10(home, ".npm-global", "bin", "pi"),
+        join12(home, ".npm-global", "bin", "pi"),
         "/opt/homebrew/bin/pi"
-      ]) ?? join10(home, ".local", "bin", "pi");
+      ]) ?? join12(home, ".local", "bin", "pi");
   }
 }
 
 // dist/src/skillify/spawn-skillify-worker.js
-var HOME2 = homedir8();
-var SKILLIFY_LOG = join11(HOME2, ".claude", "hooks", "skillify.log");
+var HOME2 = homedir9();
+var SKILLIFY_LOG = join13(HOME2, ".claude", "hooks", "skillify.log");
 function skillifyLog(msg) {
   try {
-    mkdirSync6(dirname5(SKILLIFY_LOG), { recursive: true });
+    mkdirSync7(dirname6(SKILLIFY_LOG), { recursive: true });
     appendFileSync4(SKILLIFY_LOG, `[${utcTimestamp()}] ${msg}
 `);
   } catch {
@@ -584,11 +612,11 @@ function skillifyLog(msg) {
 }
 function spawnSkillifyWorker(opts) {
   const { config, cwd, projectKey, project, bundleDir, agent, scopeConfig, currentSessionId, reason } = opts;
-  const tmpDir = join11(tmpdir2(), `deeplake-skillify-${projectKey}-${Date.now()}`);
-  mkdirSync6(tmpDir, { recursive: true, mode: 448 });
+  const tmpDir = join13(tmpdir2(), `deeplake-skillify-${projectKey}-${Date.now()}`);
+  mkdirSync7(tmpDir, { recursive: true, mode: 448 });
   const gateBin = findAgentBin(agent);
-  const configFile = join11(tmpDir, "config.json");
-  writeFileSync3(configFile, JSON.stringify({
+  const configFile = join13(tmpDir, "config.json");
+  writeFileSync4(configFile, JSON.stringify({
     apiUrl: config.apiUrl,
     token: config.token,
     orgId: config.orgId,
@@ -618,19 +646,19 @@ function spawnSkillifyWorker(opts) {
   } catch {
   }
   skillifyLog(`${reason}: spawning skillify worker for project=${project} key=${projectKey}`);
-  const workerPath = join11(bundleDir, "skillify-worker.js");
+  const workerPath = join13(bundleDir, "skillify-worker.js");
   spawnDetachedNodeWorker(workerPath, [configFile]);
   skillifyLog(`${reason}: spawned skillify worker for ${projectKey}`);
 }
 
 // dist/src/skillify/state.js
-import { readFileSync as readFileSync6, writeFileSync as writeFileSync4, writeSync as writeSync2, mkdirSync as mkdirSync7, renameSync as renameSync2, rmdirSync, existsSync as existsSync5, lstatSync, unlinkSync as unlinkSync3, openSync as openSync2, closeSync as closeSync2 } from "node:fs";
-import { join as join14 } from "node:path";
+import { readFileSync as readFileSync7, writeFileSync as writeFileSync5, writeSync as writeSync2, mkdirSync as mkdirSync8, renameSync as renameSync3, rmdirSync, existsSync as existsSync5, lstatSync, unlinkSync as unlinkSync4, openSync as openSync2, closeSync as closeSync2 } from "node:fs";
+import { join as join16 } from "node:path";
 
 // dist/src/utils/repo-identity.js
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename as basename2, resolve as resolve3 } from "node:path";
+import { basename as basename3, resolve as resolve3 } from "node:path";
 var DEFAULT_PORTS = {
   http: "80",
   https: "443",
@@ -658,7 +686,7 @@ function normalizeGitRemoteUrl(url) {
 }
 function deriveProjectKey(cwd) {
   const absCwd = resolve3(cwd);
-  const project = basename2(absCwd) || "unknown";
+  const project = basename3(absCwd) || "unknown";
   let signature = null;
   try {
     const raw = execSync("git config --get remote.origin.url", {
@@ -675,15 +703,15 @@ function deriveProjectKey(cwd) {
 }
 
 // dist/src/skillify/legacy-migration.js
-import { existsSync as existsSync4, renameSync } from "node:fs";
-import { dirname as dirname6, join as join13 } from "node:path";
+import { existsSync as existsSync4, renameSync as renameSync2 } from "node:fs";
+import { dirname as dirname7, join as join15 } from "node:path";
 
 // dist/src/skillify/state-dir.js
-import { homedir as homedir9 } from "node:os";
-import { join as join12 } from "node:path";
+import { homedir as homedir10 } from "node:os";
+import { join as join14 } from "node:path";
 function getStateDir() {
   const override = process.env.HIVEMIND_STATE_DIR?.trim();
-  return override && override.length > 0 ? override : join12(homedir9(), ".deeplake", "state", "skillify");
+  return override && override.length > 0 ? override : join14(homedir10(), ".deeplake", "state", "skillify");
 }
 
 // dist/src/skillify/legacy-migration.js
@@ -696,13 +724,13 @@ function migrateLegacyStateDir() {
     return;
   attempted = true;
   const current = getStateDir();
-  const legacy = join13(dirname6(current), "skilify");
+  const legacy = join15(dirname7(current), "skilify");
   if (!existsSync4(legacy))
     return;
   if (existsSync4(current))
     return;
   try {
-    renameSync(legacy, current);
+    renameSync2(legacy, current);
     dlog2(`migrated ${legacy} -> ${current}`);
   } catch (err) {
     const code = err.code;
@@ -722,10 +750,10 @@ var TRIGGER_THRESHOLD = (() => {
   return Number.isInteger(n) && n > 0 ? n : 20;
 })();
 function statePath(projectKey) {
-  return join14(getStateDir(), `${projectKey}.json`);
+  return join16(getStateDir(), `${projectKey}.json`);
 }
 function lockPath2(projectKey) {
-  return join14(getStateDir(), `${projectKey}.lock`);
+  return join16(getStateDir(), `${projectKey}.lock`);
 }
 function readState(projectKey) {
   migrateLegacyStateDir();
@@ -733,22 +761,22 @@ function readState(projectKey) {
   if (!existsSync5(p))
     return null;
   try {
-    return JSON.parse(readFileSync6(p, "utf-8"));
+    return JSON.parse(readFileSync7(p, "utf-8"));
   } catch {
     return null;
   }
 }
 function writeState(projectKey, state) {
   migrateLegacyStateDir();
-  mkdirSync7(getStateDir(), { recursive: true });
+  mkdirSync8(getStateDir(), { recursive: true });
   const p = statePath(projectKey);
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync4(tmp, JSON.stringify(state, null, 2));
-  renameSync2(tmp, p);
+  writeFileSync5(tmp, JSON.stringify(state, null, 2));
+  renameSync3(tmp, p);
 }
 function withRmwLock(projectKey, fn) {
   migrateLegacyStateDir();
-  mkdirSync7(getStateDir(), { recursive: true });
+  mkdirSync8(getStateDir(), { recursive: true });
   const rmw = lockPath2(projectKey) + ".rmw";
   const deadline = Date.now() + 2e3;
   let fd = null;
@@ -761,7 +789,7 @@ function withRmwLock(projectKey, fn) {
       if (Date.now() > deadline) {
         dlog3(`rmw lock deadline exceeded for ${projectKey}, reclaiming stale lock`);
         try {
-          unlinkSync3(rmw);
+          unlinkSync4(rmw);
         } catch (unlinkErr) {
           dlog3(`stale rmw lock unlink failed for ${projectKey}: ${unlinkErr.message}`);
         }
@@ -775,7 +803,7 @@ function withRmwLock(projectKey, fn) {
   } finally {
     closeSync2(fd);
     try {
-      unlinkSync3(rmw);
+      unlinkSync4(rmw);
     } catch (unlinkErr) {
       dlog3(`rmw lock cleanup failed for ${projectKey}: ${unlinkErr.message}`);
     }
@@ -791,18 +819,18 @@ function resetCounter(projectKey) {
 }
 function tryAcquireWorkerLock(projectKey, maxAgeMs = 10 * 60 * 1e3) {
   migrateLegacyStateDir();
-  mkdirSync7(getStateDir(), { recursive: true });
+  mkdirSync8(getStateDir(), { recursive: true });
   const p = lockPath2(projectKey);
   if (existsSync5(p)) {
     try {
-      const ageMs = Date.now() - parseInt(readFileSync6(p, "utf-8"), 10);
+      const ageMs = Date.now() - parseInt(readFileSync7(p, "utf-8"), 10);
       if (Number.isFinite(ageMs) && ageMs < maxAgeMs)
         return false;
     } catch (readErr) {
       dlog3(`worker lock unreadable for ${projectKey}, treating as stale: ${readErr.message}`);
     }
     try {
-      unlinkSync3(p);
+      unlinkSync4(p);
     } catch (unlinkErr) {
       if (unlinkErr?.code !== "EISDIR" && unlinkErr?.code !== "EPERM" && unlinkErr?.code !== "ENOENT") {
         dlog3(`could not unlink stale worker lock for ${projectKey}: ${unlinkErr.message}`);
@@ -837,16 +865,16 @@ function tryAcquireWorkerLock(projectKey, maxAgeMs = 10 * 60 * 1e3) {
 function releaseWorkerLock(projectKey) {
   const p = lockPath2(projectKey);
   try {
-    unlinkSync3(p);
+    unlinkSync4(p);
   } catch {
   }
 }
 
 // dist/src/skillify/scope-config.js
-import { existsSync as existsSync6, mkdirSync as mkdirSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join15 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync9, readFileSync as readFileSync8, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join17 } from "node:path";
 function configPath() {
-  return join15(getStateDir(), "config.json");
+  return join17(getStateDir(), "config.json");
 }
 var DEFAULT = { scope: "me", team: [], install: "project" };
 function loadScopeConfig() {
@@ -855,7 +883,7 @@ function loadScopeConfig() {
   if (!existsSync6(CONFIG_PATH))
     return DEFAULT;
   try {
-    const raw = JSON.parse(readFileSync7(CONFIG_PATH, "utf-8"));
+    const raw = JSON.parse(readFileSync8(CONFIG_PATH, "utf-8"));
     const scope = raw.scope === "team" ? "team" : raw.scope === "org" ? "team" : "me";
     const team = Array.isArray(raw.team) ? raw.team.filter((s) => typeof s === "string") : [];
     const install = raw.install === "global" ? "global" : "project";
@@ -906,7 +934,7 @@ function forceSessionEndTrigger(opts) {
 }
 
 // dist/src/notifications/transcript-parser.js
-import { existsSync as existsSync7, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync7, readFileSync as readFileSync9 } from "node:fs";
 var log2 = (msg) => log("transcript-parser", msg);
 function parseTranscript(transcriptPath, fallbackSessionId, now = /* @__PURE__ */ new Date()) {
   const empty = {
@@ -921,7 +949,7 @@ function parseTranscript(transcriptPath, fallbackSessionId, now = /* @__PURE__ *
   }
   let raw;
   try {
-    raw = readFileSync8(transcriptPath, "utf-8");
+    raw = readFileSync9(transcriptPath, "utf-8");
   } catch (e) {
     log2(`read failed: ${e?.message ?? String(e)}`);
     return empty;
@@ -996,17 +1024,17 @@ function toolResultByteLength(content) {
 }
 
 // dist/src/notifications/usage-tracker.js
-import { appendFileSync as appendFileSync5, existsSync as existsSync8, mkdirSync as mkdirSync9, readFileSync as readFileSync9, readdirSync as readdirSync2 } from "node:fs";
-import { dirname as dirname7, join as join16 } from "node:path";
-import { homedir as homedir10 } from "node:os";
+import { appendFileSync as appendFileSync5, existsSync as existsSync8, mkdirSync as mkdirSync10, readFileSync as readFileSync10, readdirSync as readdirSync2 } from "node:fs";
+import { dirname as dirname8, join as join18 } from "node:path";
+import { homedir as homedir11 } from "node:os";
 var log3 = (msg) => log("usage-tracker", msg);
 function statsFilePath() {
-  return join16(homedir10(), ".deeplake", "usage-stats.jsonl");
+  return join18(homedir11(), ".deeplake", "usage-stats.jsonl");
 }
 function ensureStatsDir() {
-  const dir = dirname7(statsFilePath());
+  const dir = dirname8(statsFilePath());
   if (!existsSync8(dir))
-    mkdirSync9(dir, { recursive: true });
+    mkdirSync10(dir, { recursive: true });
 }
 function appendUsageRecord(record) {
   try {
@@ -1028,14 +1056,14 @@ function entrypointPassesOnlyCliGate(env = process.env) {
 }
 
 // dist/src/utils/plugin-state.js
-import { readFileSync as readFileSync10 } from "node:fs";
-import { join as join17 } from "node:path";
-import { homedir as homedir11 } from "node:os";
+import { readFileSync as readFileSync11 } from "node:fs";
+import { join as join19 } from "node:path";
+import { homedir as homedir12 } from "node:os";
 var PLUGIN_ID = "hivemind@hivemind";
 function isHivemindPluginEnabled() {
   try {
-    const settingsPath = join17(homedir11(), ".claude", "settings.json");
-    const settings = JSON.parse(readFileSync10(settingsPath, "utf-8"));
+    const settingsPath = join19(homedir12(), ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync11(settingsPath, "utf-8"));
     const enabledPlugins = settings?.enabledPlugins;
     if (enabledPlugins && typeof enabledPlugins === "object" && PLUGIN_ID in enabledPlugins) {
       return enabledPlugins[PLUGIN_ID] !== false;

@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Source-level tests for src/hooks/session-start-setup.ts. This hook
@@ -19,6 +22,7 @@ const ensureSessionsTableMock = vi.fn();
 const autoUpdateMock = vi.fn();
 const embedWarmupMock = vi.fn();
 const spawnDetachedMock = vi.fn();
+const recoveryMock = vi.fn();
 
 vi.mock("../../src/utils/stdin.js", () => ({ readStdin: (...a: any[]) => stdinMock(...a) }));
 vi.mock("../../src/commands/auth.js", () => ({
@@ -43,6 +47,9 @@ vi.mock("../../src/hooks/shared/autoupdate.js", () => ({
 // native compile can exceed the ~120s hook timeout, so it spawns a DETACHED
 // worker via spawnDetachedNodeWorker. Mock that boundary and assert the hook
 // spawns graph-deps-worker.js (and BEFORE the credentials gate).
+vi.mock("../../src/capture-recovery/trigger.js", () => ({
+  maybeSpawnCaptureRecovery: (...a: any[]) => recoveryMock(...a),
+}));
 vi.mock("../../src/utils/spawn-detached.js", () => ({
   spawnDetachedNodeWorker: (...a: any[]) => spawnDetachedMock(...a),
 }));
@@ -323,3 +330,60 @@ describe("session-start-setup hook — fatal catch", () => {
 // isNewer comparison — are tested at the layer they belong to:
 // `src/cli/update.ts` and the autoUpdate helper itself, not in the
 // per-agent setup hook.)
+
+describe("session-start-setup hook — .hivemind collect:false", () => {
+  let hmDir = "";
+  afterEach(() => { if (hmDir) rmSync(hmDir, { recursive: true, force: true }); hmDir = ""; });
+
+  it("does nothing in a collect:false tree — no worker spawn, no creds, no table setup", async () => {
+    hmDir = mkdtempSync(join(tmpdir(), "setup-hivemind-"));
+    writeFileSync(join(hmDir, ".hivemind"), JSON.stringify({ collect: false }));
+    stdinMock.mockResolvedValue({ session_id: "sid-1", cwd: hmDir });
+    await runHook();
+    expect(spawnDetachedMock).not.toHaveBeenCalled();
+    expect(loadCredsMock).not.toHaveBeenCalled();
+    expect(ensureTableMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to process.cwd() when stdin has no cwd", async () => {
+    stdinMock.mockResolvedValue({ session_id: "sid-1" });
+    await runHook();
+    const workers = spawnDetachedMock.mock.calls.map(([p]) => String(p).split("/").pop());
+    expect(workers).toEqual(["graph-deps-worker.js", "recall-sync-worker.js"]);
+  });
+});
+
+describe("session-start-setup hook — proactive-recall cache sync", () => {
+  it("spawns the recall-sync worker with the session cwd once logged in", async () => {
+    stdinMock.mockResolvedValue({ session_id: "sid-1", cwd: "/repo/x" });
+    await runHook();
+    const call = spawnDetachedMock.mock.calls.find(([p]) => String(p).endsWith("recall-sync-worker.js"));
+    expect(call?.[1]).toEqual(["/repo/x"]);
+  });
+
+  it("does not spawn the recall-sync worker without credentials", async () => {
+    loadCredsMock.mockReturnValue(null);
+    stdinMock.mockResolvedValue({ session_id: "sid-1", cwd: "/repo/x" });
+    await runHook();
+    expect(spawnDetachedMock.mock.calls.some(([p]) => String(p).endsWith("recall-sync-worker.js"))).toBe(false);
+  });
+
+  it("always runs capture-gap recovery for other sessions once logged in", async () => {
+    recoveryMock.mockClear();
+    stdinMock.mockResolvedValue({ session_id: "sid-9", cwd: "/repo/x" });
+    await runHook();
+    expect(recoveryMock).toHaveBeenCalledTimes(1);
+    const [bundleDir, sessionId, , opts] = recoveryMock.mock.calls[0];
+    expect(typeof bundleDir).toBe("string");
+    expect(sessionId).toBe("sid-9");
+    expect(opts).toEqual({ intervalMs: 0 });
+  });
+
+  it("does not run recovery without credentials", async () => {
+    recoveryMock.mockClear();
+    loadCredsMock.mockReturnValue(null);
+    stdinMock.mockResolvedValue({ session_id: "sid-9", cwd: "/repo/x" });
+    await runHook();
+    expect(recoveryMock).not.toHaveBeenCalled();
+  });
+});
