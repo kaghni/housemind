@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, userInfo } from "node:os";
+import { DEFAULT_API_URL, apiUrlAllowed, remoteRefusedMessage } from "./utils/api-url.js";
 
 export interface Config {
   token: string;
@@ -48,13 +49,21 @@ export function loadConfig(): Config | null {
   const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
   if (!token || !orgId) return null;
 
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  // Every hook and worker that sends memory gets its config here, so this one
+  // check covers capture, recall, the wiki worker and the memory shell.
+  if (!apiUrlAllowed(apiUrl)) {
+    try { process.stderr.write(remoteRefusedMessage(apiUrl) + "\n"); } catch { /* ignore */ }
+    return null;
+  }
+
   return {
     token,
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
     workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl: process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? "https://api.deeplake.ai",
+    apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
     skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",

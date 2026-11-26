@@ -24,6 +24,7 @@ import type { Credentials } from "../../commands/auth-creds.js";
 import { DeeplakeApi } from "../../deeplake-api.js";
 import { listOpenGoals } from "../../hooks/shared/context-renderer.js";
 import { log as _log } from "../../utils/debug.js";
+import { DEFAULT_API_URL } from "../../utils/api-url.js";
 
 const log = (msg: string) => _log("notifications-open-goals", msg);
 
@@ -47,7 +48,7 @@ export async function fetchOpenGoals(
   try {
     const api = new DeeplakeApi(
       creds.token,
-      creds.apiUrl ?? "https://api.deeplake.ai",
+      creds.apiUrl ?? DEFAULT_API_URL,
       creds.orgId,
       creds.workspaceId ?? "default",
       goalsTableName,

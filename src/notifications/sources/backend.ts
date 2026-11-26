@@ -14,11 +14,12 @@
 import type { Credentials } from "../../commands/auth-creds.js";
 import type { Notification, Severity } from "../types.js";
 import { log as _log } from "../../utils/debug.js";
+import { DEFAULT_API_URL } from "../../utils/api-url.js";
 
 const log = (msg: string) => _log("notifications-backend", msg);
 
 const FETCH_TIMEOUT_MS = 1500;
-const DEFAULT_API_URL = "https://api.deeplake.ai";
+
 
 interface ServerNotification {
   id: string;

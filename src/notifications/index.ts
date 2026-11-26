@@ -24,6 +24,7 @@ import { fetchBackendNotifications } from "./sources/backend.js";
 import { pickPrimaryBanner } from "./sources/primary-banner.js";
 import { pickLowBalanceNotice } from "./sources/low-balance.js";
 import { log as _log } from "../utils/debug.js";
+import { DEFAULT_API_URL, apiUrlAllowed } from "../utils/api-url.js";
 
 const log = (msg: string) => _log("notifications", msg);
 
@@ -105,6 +106,11 @@ export interface DrainOptions {
  * memory/hivemind block emit must still happen from the sibling hook).
  */
 export async function drainSessionStart(opts: DrainOptions): Promise<void> {
+  // Housemind: never send the token to a non-local API from the notification
+  // sources; behave as if logged out instead (same guard as loadConfig()).
+  if (opts.creds && !apiUrlAllowed(opts.creds.apiUrl ?? DEFAULT_API_URL)) {
+    opts = { ...opts, creds: null };
+  }
   try {
     const state = readState();
     const queue = readQueue();

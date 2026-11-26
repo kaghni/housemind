@@ -27,11 +27,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Credentials } from "../../commands/auth-creds.js";
 import { log as _log } from "../../utils/debug.js";
+import { DEFAULT_API_URL } from "../../utils/api-url.js";
 
 const log = (msg: string) => _log("notifications-org-stats", msg);
 
 const FETCH_TIMEOUT_MS = 1500;
-const DEFAULT_API_URL = "https://api.deeplake.ai";
+
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 /** Cache file path — resolved per-call rather than at module-load time so

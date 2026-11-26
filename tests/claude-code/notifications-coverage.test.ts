@@ -321,7 +321,7 @@ describe("backend source — edge cases", () => {
     await fetchBackendNotifications({ ...FRESH_CREDS, apiUrl: undefined });
     expect(fetchSpy).toHaveBeenCalledOnce();
     const url = String(fetchSpy.mock.calls[0][0]);
-    expect(url).toContain("api.deeplake.ai");
+    expect(url).toContain("http://127.0.0.1:8787/");
   });
 
   it("omits X-Activeloop-Org-Id header when creds.orgId is missing", async () => {

@@ -21,11 +21,12 @@
 
 import type { Credentials } from "../../commands/auth-creds.js";
 import { log as _log } from "../../utils/debug.js";
+import { DEFAULT_API_URL } from "../../utils/api-url.js";
 
 const log = (msg: string) => _log("notifications-balance", msg);
 
 const FETCH_TIMEOUT_MS = 1500;
-const DEFAULT_API_URL = "https://api.deeplake.ai";
+
 
 /** Cheapest query that still gets a response from the SQL endpoint. */
 const PROBE_SQL = "SELECT 1";

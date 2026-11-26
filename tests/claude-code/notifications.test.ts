@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { spawnSync } from "node:child_process";
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from "vitest";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +60,7 @@ const FRESH_CREDS: Credentials = {
   orgName: "acme",
   userName: "ada",
   workspaceId: "ws-1",
-  apiUrl: "http://x",
+  apiUrl: "http://127.0.0.1:1",
   savedAt: "2026-05-06T12:00:00Z",
 };
 
@@ -890,6 +890,21 @@ describe("drainSessionStart resilience", () => {
 describe("bundle/session-notifications.js (built artifact)", () => {
   const bundlePath = join(process.cwd(), "harnesses", "claude-code", "bundle", "session-notifications.js");
 
+  // Housemind: the default API is the local server on 8787, so the bundle must
+  // be pointed somewhere that answers at once. A stub in its own process (the
+  // bundle runs under spawnSync, which blocks this one) refuses every request
+  // with 401, like the cloud did for these fake tokens.
+  let stub: ChildProcess;
+  let stubUrl = "";
+  beforeAll(async () => {
+    stub = spawn(process.execPath, ["-e",
+      "const s=require('http').createServer((q,r)=>{q.resume();r.writeHead(401,{'Content-Type':'application/json'});r.end('{}')});"
+      + "s.listen(0,'127.0.0.1',()=>console.log(s.address().port))"], { stdio: ["ignore", "pipe", "inherit"] });
+    const port = await new Promise<string>((res) => stub.stdout!.once("data", (d) => res(String(d).trim())));
+    stubUrl = `http://127.0.0.1:${port}`;
+  });
+  afterAll(() => { stub?.kill(); });
+
   // spawnSync (vs execFileSync) so we can capture stdout + stderr separately.
   // The banner is userVisibleOnly: it must appear in the top-level
   // systemMessage and NEVER in hookSpecificOutput.additionalContext (the
@@ -929,6 +944,7 @@ describe("bundle/session-notifications.js (built artifact)", () => {
           orgName: "acme",
           userName: "ada",
           workspaceId: "ws",
+          apiUrl: stubUrl,
           savedAt: "2026-05-06T01:00:00Z",
         }),
         { mode: 0o600 },
@@ -971,6 +987,7 @@ describe("bundle/session-notifications.js (built artifact)", () => {
           orgName: "acme",
           userName: "ada",
           workspaceId: "ws",
+          apiUrl: stubUrl,
           savedAt: "2026-05-06T02:00:00Z",
         }),
         { mode: 0o600 },
@@ -999,6 +1016,7 @@ describe("bundle/session-notifications.js (built artifact)", () => {
           orgName: "acme",
           userName: "ada",
           workspaceId: "ws",
+          apiUrl: stubUrl,
           savedAt: "2026-05-06T01:00:00Z",
         }),
         { mode: 0o600 },

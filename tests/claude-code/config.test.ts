@@ -75,7 +75,7 @@ describe("loadConfig — no credentials file", () => {
       orgName: "org-1",
       userName: "tester",
       workspaceId: "default",
-      apiUrl: "https://api.deeplake.ai",
+      apiUrl: "http://127.0.0.1:8787",
       tableName: "memory",
       sessionsTableName: "sessions",
       skillsTableName: "skills",
@@ -104,7 +104,7 @@ describe("loadConfig — credentials file", () => {
     existsSyncMock.mockReturnValue(true);
     readFileSyncMock.mockReturnValue(JSON.stringify({
       token: "ftok", orgId: "forg", orgName: "ACME", userName: "alice",
-      workspaceId: "w1", apiUrl: "https://custom",
+      workspaceId: "w1", apiUrl: "http://localhost:9999",
     }));
     const loadConfig = await importLoadConfig();
     const cfg = loadConfig();
@@ -114,7 +114,7 @@ describe("loadConfig — credentials file", () => {
       orgName: "ACME",
       userName: "alice",
       workspaceId: "w1",
-      apiUrl: "https://custom",
+      apiUrl: "http://localhost:9999",
     });
   });
 
@@ -171,7 +171,7 @@ describe("loadConfig — credentials file", () => {
     process.env.HIVEMIND_TOKEN = "t";
     process.env.HIVEMIND_ORG_ID = "o";
     process.env.HIVEMIND_WORKSPACE_ID = "hw";
-    process.env.HIVEMIND_API_URL = "https://hm-api";
+    process.env.HIVEMIND_API_URL = "http://[::1]:9998";
     process.env.HIVEMIND_TABLE = "hm-mem";
     process.env.HIVEMIND_SESSIONS_TABLE = "hm-sess";
     process.env.HIVEMIND_SKILLS_TABLE = "hm-skills";
@@ -181,7 +181,7 @@ describe("loadConfig — credentials file", () => {
     const cfg = loadConfig();
     expect(cfg).toMatchObject({
       workspaceId: "hw",
-      apiUrl: "https://hm-api",
+      apiUrl: "http://[::1]:9998",
       tableName: "hm-mem",
       sessionsTableName: "hm-sess",
       skillsTableName: "hm-skills",

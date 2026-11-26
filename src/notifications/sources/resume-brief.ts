@@ -37,6 +37,7 @@ import { sqlStr, sqlIdent } from "../../utils/sql.js";
 import { projectNameFromCwd } from "../../utils/project-name.js";
 import { isSessionLive } from "../../hooks/summary-state.js";
 import { log as _log } from "../../utils/debug.js";
+import { DEFAULT_API_URL } from "../../utils/api-url.js";
 
 const log = (m: string) => _log("notifications-resume-brief", m);
 
@@ -290,7 +291,7 @@ export async function pickResumeBrief(
     }
     const api = new DeeplakeApi(
       creds.token,
-      creds.apiUrl ?? "https://api.deeplake.ai",
+      creds.apiUrl ?? DEFAULT_API_URL,
       creds.orgId,
       creds.workspaceId ?? "default",
       table,
