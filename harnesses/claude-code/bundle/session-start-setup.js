@@ -54,8 +54,8 @@ var init_index_marker_store = __esm({
 
 // dist/src/hooks/session-start-setup.js
 import { fileURLToPath } from "node:url";
-import { dirname as dirname4, join as join14 } from "node:path";
-import { homedir as homedir9 } from "node:os";
+import { dirname as dirname4, join as join15 } from "node:path";
+import { homedir as homedir10 } from "node:os";
 
 // dist/src/utils/client-header.js
 var DEEPLAKE_CLIENT_HEADER = "X-Deeplake-Client";
@@ -126,6 +126,30 @@ import { dirname, join as join5, resolve } from "node:path";
 import { readFileSync as readFileSync3, existsSync } from "node:fs";
 import { join as join4 } from "node:path";
 import { homedir as homedir3, userInfo } from "node:os";
+
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env = process.env) {
+  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
+// dist/src/config.js
 function loadConfig() {
   const home = homedir3();
   const credPath = join4(home, ".deeplake", "credentials.json");
@@ -141,13 +165,21 @@ function loadConfig() {
   const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
   if (!token || !orgId)
     return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
   return {
     token,
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
     workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl: process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? "https://api.deeplake.ai",
+    apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
     skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
@@ -1237,22 +1269,42 @@ function makeWikiLogger(hooksDir, filename = "deeplake-wiki.log") {
 import { connect } from "node:net";
 import { spawn as spawn2 } from "node:child_process";
 import { openSync as openSync2, closeSync as closeSync2, writeSync, unlinkSync as unlinkSync3, existsSync as existsSync3, readFileSync as readFileSync7 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join10 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { join as join11 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-var DEFAULT_SOCKET_DIR = "/tmp";
+import { lstatSync, mkdirSync as mkdirSync7, chmodSync } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join10 } from "node:path";
+function defaultSocketDir() {
+  return join10(homedir6(), ".hivemind", "run");
+}
+function ensurePrivateRunDir(dir) {
+  try {
+    mkdirSync7(dir, { recursive: true, mode: 448 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink())
+      return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    if (process.platform !== "win32" && (st.mode & 63) !== 0)
+      chmodSync(dir, 448);
+    return true;
+  } catch {
+    return false;
+  }
+}
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DEFAULT_CLIENT_TIMEOUT_MS = 2e3;
-function socketPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function socketPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
-function pidPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function pidPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }
 
 // dist/src/embeddings/client.js
-var SHARED_DAEMON_PATH = join10(homedir6(), ".hivemind", "embed-deps", "embed-daemon.js");
+var SHARED_DAEMON_PATH = join11(homedir7(), ".hivemind", "embed-deps", "embed-daemon.js");
 var log4 = (m) => log("embed-client", m);
 function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -1262,6 +1314,7 @@ var _recycledStuckDaemon = false;
 var EmbedClient = class {
   socketPath;
   pidPath;
+  socketDir;
   timeoutMs;
   daemonEntry;
   autoSpawn;
@@ -1270,7 +1323,8 @@ var EmbedClient = class {
   helloVerified = false;
   constructor(opts = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
@@ -1504,6 +1558,10 @@ var EmbedClient = class {
     });
   }
   trySpawnDaemon() {
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      log4(`refusing to spawn: ${this.socketDir} is not a private directory owned by this user`);
+      return;
+    }
     let fd;
     try {
       fd = openSync2(this.pidPath, "wx", 384);
@@ -1624,15 +1682,15 @@ function isTransformersMissingError(err) {
 
 // dist/src/embeddings/disable.js
 import { createRequire } from "node:module";
-import { homedir as homedir8 } from "node:os";
-import { join as join12 } from "node:path";
+import { homedir as homedir9 } from "node:os";
+import { join as join13 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync4, mkdirSync as mkdirSync7, readFileSync as readFileSync8, renameSync as renameSync2, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { dirname as dirname3, join as join11 } from "node:path";
-var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join11(homedir7(), ".deeplake", "config.json");
+import { existsSync as existsSync4, mkdirSync as mkdirSync8, readFileSync as readFileSync8, renameSync as renameSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir8 } from "node:os";
+import { dirname as dirname3, join as join12 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join12(homedir8(), ".deeplake", "config.json");
 var _cache = null;
 var _migrated = false;
 function readUserConfig() {
@@ -1658,7 +1716,7 @@ function writeUserConfig(patch) {
   const path = _configPath();
   const dir = dirname3(path);
   if (!existsSync4(dir))
-    mkdirSync7(dir, { recursive: true });
+    mkdirSync8(dir, { recursive: true });
   const tmp = `${path}.tmp.${process.pid}`;
   writeFileSync5(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
   renameSync2(tmp, path);
@@ -1710,7 +1768,7 @@ function deepMerge(base, patch) {
 // dist/src/embeddings/disable.js
 var cachedStatus = null;
 function defaultResolveTransformers() {
-  const sharedDir = join12(homedir8(), ".hivemind", "embed-deps");
+  const sharedDir = join13(homedir9(), ".hivemind", "embed-deps");
   try {
     createRequire(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
     return;
@@ -1743,7 +1801,7 @@ function embeddingsDisabled() {
 // dist/src/hooks/shared/autoupdate.js
 import { spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync5 } from "node:fs";
-import { delimiter as delimiter2, join as join13 } from "node:path";
+import { delimiter as delimiter2, join as join14 } from "node:path";
 var log5 = (msg) => log("autoupdate", msg);
 function isCodexManagedInstall(bundleDir, env = process.env) {
   if (!bundleDir)
@@ -1777,7 +1835,7 @@ function findHivemindOnPath() {
   const candidates = process.platform === "win32" ? ["hivemind.cmd", "hivemind.exe", "hivemind.bat", "hivemind"] : ["hivemind"];
   for (const dir of dirs) {
     for (const name of candidates) {
-      const candidate = join13(dir, name);
+      const candidate = join14(dir, name);
       if (existsSync5(candidate))
         return candidate;
     }
@@ -1839,12 +1897,12 @@ function spawnDetachedNodeWorker(workerPath, args = [], deps = {}) {
 // dist/src/hooks/session-start-setup.js
 var log6 = (msg) => log("session-setup", msg);
 var __bundleDir = dirname4(fileURLToPath(import.meta.url));
-var { log: wikiLog } = makeWikiLogger(join14(homedir9(), ".claude", "hooks"));
+var { log: wikiLog } = makeWikiLogger(join15(homedir10(), ".claude", "hooks"));
 async function main() {
   if (process.env.HIVEMIND_WIKI_WORKER === "1")
     return;
   const input = await readStdin();
-  spawnDetachedNodeWorker(join14(__bundleDir, "graph-deps-worker.js"));
+  spawnDetachedNodeWorker(join15(__bundleDir, "graph-deps-worker.js"));
   const creds = loadCredentials();
   if (!creds?.token) {
     log6("no credentials");
@@ -1880,7 +1938,7 @@ async function main() {
     log6(`embed daemon warmup skipped: ${reason}`);
   } else if (process.env.HIVEMIND_EMBED_WARMUP !== "false") {
     try {
-      const daemonEntry = join14(__bundleDir, "embeddings", "embed-daemon.js");
+      const daemonEntry = join15(__bundleDir, "embeddings", "embed-daemon.js");
       const client = new EmbedClient({ daemonEntry, timeoutMs: 300, spawnWaitMs: 5e3 });
       const ok = await client.warmup();
       log6(`embed daemon warmup: ${ok ? "ok" : "failed"}`);

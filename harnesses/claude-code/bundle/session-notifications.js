@@ -510,10 +510,31 @@ function emit(agent, notifications) {
   ADAPTERS[agent](notifications);
 }
 
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env = process.env) {
+  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
 // dist/src/notifications/sources/backend.js
 var log4 = (msg) => log("notifications-backend", msg);
 var FETCH_TIMEOUT_MS = 1500;
-var DEFAULT_API_URL = "https://api.deeplake.ai";
 var ALLOWED_SEVERITIES = /* @__PURE__ */ new Set(["info", "warn", "error"]);
 function normalizeSeverity(s) {
   return typeof s === "string" && ALLOWED_SEVERITIES.has(s) ? s : "info";
@@ -591,7 +612,6 @@ import { homedir as homedir6 } from "node:os";
 import { dirname as dirname2, join as join7 } from "node:path";
 var log5 = (msg) => log("notifications-org-stats", msg);
 var FETCH_TIMEOUT_MS2 = 1500;
-var DEFAULT_API_URL2 = "https://api.deeplake.ai";
 var CACHE_TTL_MS = 60 * 60 * 1e3;
 function cacheFilePath() {
   return join7(homedir6(), ".deeplake", "hivemind-stats-cache.json");
@@ -606,7 +626,7 @@ function parseBalanceHeader(resp) {
 }
 function cacheScopeKey(creds) {
   return JSON.stringify({
-    apiUrl: creds.apiUrl ?? DEFAULT_API_URL2,
+    apiUrl: creds.apiUrl ?? DEFAULT_API_URL,
     orgId: creds.orgId ?? "",
     userName: creds.userName ?? ""
   });
@@ -654,7 +674,7 @@ function writeCache(scopeKey, data) {
 async function fetchOrgStats(creds) {
   if (!creds?.token)
     return null;
-  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL2;
+  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL;
   const scopeKey = cacheScopeKey(creds);
   const { fresh, stale } = readCache(scopeKey);
   if (fresh) {
@@ -1526,7 +1546,7 @@ async function fetchOpenGoals(creds, goalsTableName) {
   if (!creds.token || !creds.userName || !creds.orgId)
     return null;
   try {
-    const api = new DeeplakeApi(creds.token, creds.apiUrl ?? "https://api.deeplake.ai", creds.orgId, creds.workspaceId ?? "default", goalsTableName);
+    const api = new DeeplakeApi(creds.token, creds.apiUrl ?? DEFAULT_API_URL, creds.orgId, creds.workspaceId ?? "default", goalsTableName);
     const known = await api.knownTablesOrNull();
     if (known && !known.includes(goalsTableName)) {
       log7(`fetchOpenGoals: table "${goalsTableName}" not present \u2014 skipping read`);
@@ -1870,13 +1890,21 @@ function loadConfig() {
   const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
   if (!token || !orgId)
     return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
   return {
     token,
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
     workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl: process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? "https://api.deeplake.ai",
+    apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
     skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
@@ -2126,7 +2154,7 @@ async function pickResumeBrief(creds, currentSessionId) {
       log9(`invalid table identifier "${cfg?.tableName}": ${e.message}`);
       return null;
     }
-    const api = new DeeplakeApi(creds.token, creds.apiUrl ?? "https://api.deeplake.ai", creds.orgId, creds.workspaceId ?? "default", table);
+    const api = new DeeplakeApi(creds.token, creds.apiUrl ?? DEFAULT_API_URL, creds.orgId, creds.workspaceId ?? "default", table);
     const rawRows = await withTimeout(api.query(`SELECT summary, path, last_update_date FROM "${table}" WHERE project = '${sqlStr(project)}' AND author = '${sqlStr(creds.userName)}' AND summary <> '' AND description <> 'in progress' ORDER BY last_update_date DESC LIMIT ${SCAN_LIMIT}`), QUERY_TIMEOUT_MS, null);
     if (!rawRows || rawRows.length === 0) {
       log9(`silent (no prior summary for project=${project})`);
@@ -2407,7 +2435,6 @@ function renderOfflineSavings(sessionId, userName, openGoals, brief = null) {
 // dist/src/notifications/sources/balance.js
 var log12 = (msg) => log("notifications-balance", msg);
 var FETCH_TIMEOUT_MS3 = 1500;
-var DEFAULT_API_URL3 = "https://api.deeplake.ai";
 var PROBE_SQL = "SELECT 1";
 var BALANCE_HEADER2 = "X-Activeloop-Balance-Cents";
 function parseBalanceHeader2(headers) {
@@ -2420,7 +2447,7 @@ function parseBalanceHeader2(headers) {
 async function fetchBalanceCents(creds) {
   if (!creds?.token)
     return null;
-  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL3;
+  const apiUrl = creds.apiUrl ?? DEFAULT_API_URL;
   const workspaceId = creds.workspaceId ?? "default";
   const url = `${apiUrl}/workspaces/${encodeURIComponent(workspaceId)}/tables/query`;
   const ctrl = new AbortController();
@@ -2501,6 +2528,9 @@ function sortBySeverity(items) {
   return [...items].sort((a, b) => (SEVERITY_RANK[a.severity ?? "info"] ?? 2) - (SEVERITY_RANK[b.severity ?? "info"] ?? 2));
 }
 async function drainSessionStart(opts) {
+  if (opts.creds && !apiUrlAllowed(opts.creds.apiUrl ?? DEFAULT_API_URL)) {
+    opts = { ...opts, creds: null };
+  }
   try {
     const state = readState();
     const queue = readQueue();

@@ -46081,14 +46081,14 @@ var require_turndown_cjs = __commonJS({
         } else if (node.nodeType === 1) {
           replacement = replacementForNode.call(self2, node);
         }
-        return join24(output, replacement);
+        return join25(output, replacement);
       }, "");
     }
     function postProcess(output) {
       var self2 = this;
       this.rules.forEach(function(rule) {
         if (typeof rule.append === "function") {
-          output = join24(output, rule.append(self2.options));
+          output = join25(output, rule.append(self2.options));
         }
       });
       return output.replace(/^[\t\r\n]+/, "").replace(/[\t\r\n\s]+$/, "");
@@ -46100,7 +46100,7 @@ var require_turndown_cjs = __commonJS({
       if (whitespace.leading || whitespace.trailing) content = content.trim();
       return whitespace.leading + rule.replacement(content, node, this.options) + whitespace.trailing;
     }
-    function join24(output, replacement) {
+    function join25(output, replacement) {
       var s12 = trimTrailingNewlines(output);
       var s22 = trimLeadingNewlines(replacement);
       var nls = Math.max(output.length - s12.length, replacement.length - s22.length);
@@ -66814,6 +66814,30 @@ function Bi3(e6) {
 import { readFileSync, existsSync as existsSync2 } from "node:fs";
 import { join as join4 } from "node:path";
 import { homedir, userInfo } from "node:os";
+
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env2 = process.env) {
+  return isLocalApiUrl(apiUrl) || env2.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
+// dist/src/config.js
 function loadConfig() {
   const home = homedir();
   const credPath = join4(home, ".deeplake", "credentials.json");
@@ -66829,13 +66853,21 @@ function loadConfig() {
   const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
   if (!token || !orgId)
     return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
   return {
     token,
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
     workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl: process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? "https://api.deeplake.ai",
+    apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
     skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
@@ -67919,7 +67951,7 @@ var DeeplakeApi = class {
 import { basename as basename5, posix as posix2 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { dirname as dirname13, join as join22 } from "node:path";
+import { dirname as dirname13, join as join23 } from "node:path";
 
 // dist/src/shell/grep-core.js
 var TOOL_INPUT_FIELDS = [
@@ -68435,22 +68467,42 @@ function readSessionEventCache(sessionId) {
 import { connect } from "node:net";
 import { spawn } from "node:child_process";
 import { openSync as openSync2, closeSync as closeSync2, writeSync, unlinkSync as unlinkSync4, existsSync as existsSync4, readFileSync as readFileSync7 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join11 } from "node:path";
+import { homedir as homedir7 } from "node:os";
+import { join as join12 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-var DEFAULT_SOCKET_DIR = "/tmp";
+import { lstatSync as lstatSync4, mkdirSync as mkdirSync6, chmodSync } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join11 } from "node:path";
+function defaultSocketDir() {
+  return join11(homedir6(), ".hivemind", "run");
+}
+function ensurePrivateRunDir(dir) {
+  try {
+    mkdirSync6(dir, { recursive: true, mode: 448 });
+    const st7 = lstatSync4(dir);
+    if (!st7.isDirectory() || st7.isSymbolicLink())
+      return false;
+    if (typeof process.getuid === "function" && st7.uid !== process.getuid())
+      return false;
+    if (process.platform !== "win32" && (st7.mode & 63) !== 0)
+      chmodSync(dir, 448);
+    return true;
+  } catch {
+    return false;
+  }
+}
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DEFAULT_CLIENT_TIMEOUT_MS = 2e3;
-function socketPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function socketPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
-function pidPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function pidPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }
 
 // dist/src/embeddings/client.js
-var SHARED_DAEMON_PATH = join11(homedir6(), ".hivemind", "embed-deps", "embed-daemon.js");
+var SHARED_DAEMON_PATH = join12(homedir7(), ".hivemind", "embed-deps", "embed-daemon.js");
 var log4 = (m26) => log("embed-client", m26);
 function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -68460,6 +68512,7 @@ var _recycledStuckDaemon = false;
 var EmbedClient = class {
   socketPath;
   pidPath;
+  socketDir;
   timeoutMs;
   daemonEntry;
   autoSpawn;
@@ -68468,7 +68521,8 @@ var EmbedClient = class {
   helloVerified = false;
   constructor(opts = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
@@ -68702,6 +68756,10 @@ var EmbedClient = class {
     });
   }
   trySpawnDaemon() {
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      log4(`refusing to spawn: ${this.socketDir} is not a private directory owned by this user`);
+      return;
+    }
     let fd;
     try {
       fd = openSync2(this.pidPath, "wx", 384);
@@ -68835,15 +68893,15 @@ function embeddingSqlLiteral(vec) {
 
 // dist/src/embeddings/disable.js
 import { createRequire } from "node:module";
-import { homedir as homedir8 } from "node:os";
-import { join as join13 } from "node:path";
+import { homedir as homedir9 } from "node:os";
+import { join as join14 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync5, mkdirSync as mkdirSync6, readFileSync as readFileSync8, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { dirname as dirname6, join as join12 } from "node:path";
-var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join12(homedir7(), ".deeplake", "config.json");
+import { existsSync as existsSync5, mkdirSync as mkdirSync7, readFileSync as readFileSync8, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { homedir as homedir8 } from "node:os";
+import { dirname as dirname6, join as join13 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join13(homedir8(), ".deeplake", "config.json");
 var _cache = null;
 var _migrated = false;
 function readUserConfig() {
@@ -68869,7 +68927,7 @@ function writeUserConfig(patch) {
   const path2 = _configPath();
   const dir = dirname6(path2);
   if (!existsSync5(dir))
-    mkdirSync6(dir, { recursive: true });
+    mkdirSync7(dir, { recursive: true });
   const tmp = `${path2}.tmp.${process.pid}`;
   writeFileSync4(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
   renameSync2(tmp, path2);
@@ -68921,7 +68979,7 @@ function deepMerge(base, patch) {
 // dist/src/embeddings/disable.js
 var cachedStatus = null;
 function defaultResolveTransformers() {
-  const sharedDir = join13(homedir8(), ".hivemind", "embed-deps");
+  const sharedDir = join14(homedir9(), ".hivemind", "embed-deps");
   try {
     createRequire(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
     return;
@@ -69091,18 +69149,18 @@ function composeKpiPath(parts) {
 }
 
 // dist/src/graph/vfs-handler.js
-import { existsSync as existsSync8, mkdirSync as mkdirSync10, readFileSync as readFileSync11, renameSync as renameSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync11, readFileSync as readFileSync11, renameSync as renameSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { createHash as createHash3 } from "node:crypto";
-import { join as join17, dirname as dirname10 } from "node:path";
+import { join as join18, dirname as dirname10 } from "node:path";
 
 // dist/src/graph/last-build.js
-import { existsSync as existsSync6, mkdirSync as mkdirSync7, readFileSync as readFileSync9, renameSync as renameSync3, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname7, join as join14 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync8, readFileSync as readFileSync9, renameSync as renameSync3, writeFileSync as writeFileSync5 } from "node:fs";
+import { dirname as dirname7, join as join15 } from "node:path";
 function lastBuildPath(baseDir, worktreeId) {
   if (worktreeId !== void 0) {
-    return join14(baseDir, "worktrees", worktreeId, ".last-build.json");
+    return join15(baseDir, "worktrees", worktreeId, ".last-build.json");
   }
-  return join14(baseDir, ".last-build.json");
+  return join15(baseDir, ".last-build.json");
 }
 function readLastBuild(baseDir, worktreeId) {
   let path2 = lastBuildPath(baseDir, worktreeId);
@@ -69147,23 +69205,23 @@ function readLastBuild(baseDir, worktreeId) {
 
 // dist/src/graph/snapshot.js
 import { createHash as createHash2 } from "node:crypto";
-import { mkdirSync as mkdirSync9, renameSync as renameSync4, writeFileSync as writeFileSync6 } from "node:fs";
-import { homedir as homedir9 } from "node:os";
-import { dirname as dirname9, join as join16 } from "node:path";
+import { mkdirSync as mkdirSync10, renameSync as renameSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { homedir as homedir10 } from "node:os";
+import { dirname as dirname9, join as join17 } from "node:path";
 
 // dist/src/graph/history.js
-import { appendFileSync as appendFileSync3, existsSync as existsSync7, mkdirSync as mkdirSync8, readFileSync as readFileSync10 } from "node:fs";
-import { dirname as dirname8, join as join15 } from "node:path";
+import { appendFileSync as appendFileSync3, existsSync as existsSync7, mkdirSync as mkdirSync9, readFileSync as readFileSync10 } from "node:fs";
+import { dirname as dirname8, join as join16 } from "node:path";
 
 // dist/src/graph/resolve/cross-file.js
 import { posix } from "node:path";
 
 // dist/src/graph/snapshot.js
 function graphsRoot() {
-  return process.env.HIVEMIND_GRAPHS_HOME ?? join16(homedir9(), ".hivemind", "graphs");
+  return process.env.HIVEMIND_GRAPHS_HOME ?? join17(homedir10(), ".hivemind", "graphs");
 }
 function repoDir(repoKey) {
-  return join16(graphsRoot(), repoKey);
+  return join17(graphsRoot(), repoKey);
 }
 
 // dist/src/graph/render/neighborhood.js
@@ -69785,7 +69843,7 @@ function loadSnapshotOrError(cwd, fn4) {
     };
   }
   const fileBase = last.commit_sha ?? last.snapshot_sha256;
-  const snapPath = join17(baseDir, "snapshots", `${fileBase}.json`);
+  const snapPath = join18(baseDir, "snapshots", `${fileBase}.json`);
   if (!existsSync8(snapPath)) {
     return { kind: "no-graph", message: `Snapshot file missing on disk: ${snapPath}` };
   }
@@ -69837,7 +69895,7 @@ function renderIndex(snap, baseDir, cwd) {
   lines.push("");
   lines.push(`Commit:  ${fullCommit}  (built ${snap.observation.ts})`);
   lines.push(`Branch:  ${snap.observation.branch ?? "(detached)"}`);
-  lines.push(`Source:  ${join17(baseDir, "snapshots", `${commit ? snap.graph.commit_sha : "?"}.json`)}`);
+  lines.push(`Source:  ${join18(baseDir, "snapshots", `${commit ? snap.graph.commit_sha : "?"}.json`)}`);
   lines.push("");
   lines.push(`Nodes:   ${totalNodes}    Edges: ${totalEdges}`);
   lines.push("");
@@ -70159,13 +70217,13 @@ function rank(n24, needle) {
   return 4;
 }
 function handlesPath(baseDir, worktreeId) {
-  return join17(baseDir, "worktrees", worktreeId, ".find-handles.json");
+  return join18(baseDir, "worktrees", worktreeId, ".find-handles.json");
 }
 function saveHandles(baseDir, worktreeId, ids, pattern) {
   const path2 = handlesPath(baseDir, worktreeId);
   const payload = { pattern, ts: Date.now(), ids };
   try {
-    mkdirSync10(dirname10(path2), { recursive: true });
+    mkdirSync11(dirname10(path2), { recursive: true });
     const tmp = `${path2}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync7(tmp, JSON.stringify(payload));
     renameSync5(tmp, path2);
@@ -70598,12 +70656,12 @@ function changedFiles(a15, b26) {
 
 // dist/src/docs/wiki-generate.js
 import { readFileSync as readFileSync13, statSync as statSync4 } from "node:fs";
-import { join as join19 } from "node:path";
+import { join as join20 } from "node:path";
 
 // dist/src/docs/anchors.js
 import { createHash as createHash4 } from "node:crypto";
 import { readFileSync as readFileSync12 } from "node:fs";
-import { join as join18 } from "node:path";
+import { join as join19 } from "node:path";
 
 // dist/src/docs/write.js
 import { randomUUID as randomUUID2 } from "node:crypto";
@@ -70643,16 +70701,16 @@ function parseFilesIndex(content) {
 }
 
 // dist/src/docs/private-store.js
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync14, writeFileSync as writeFileSync8, renameSync as renameSync6, existsSync as existsSync9 } from "node:fs";
-import { homedir as homedir10 } from "node:os";
+import { mkdirSync as mkdirSync12, readFileSync as readFileSync14, writeFileSync as writeFileSync8, renameSync as renameSync6, existsSync as existsSync9 } from "node:fs";
+import { homedir as homedir11 } from "node:os";
 import { createHash as createHash5 } from "node:crypto";
-import { dirname as dirname11, join as join20 } from "node:path";
+import { dirname as dirname11, join as join21 } from "node:path";
 function privateStoreRoot() {
-  return process.env.HIVEMIND_DOCS_PRIVATE_DIR || join20(homedir10(), ".hivemind", "docs-private");
+  return process.env.HIVEMIND_DOCS_PRIVATE_DIR || join21(homedir11(), ".hivemind", "docs-private");
 }
 function storeFile(project, scope) {
   const key = createHash5("sha256").update(`${project}\0${scope}`).digest("hex");
-  return join20(privateStoreRoot(), `${key}.json`);
+  return join21(privateStoreRoot(), `${key}.json`);
 }
 function readMap(file) {
   try {
@@ -70757,10 +70815,10 @@ function staleBanner(git, docId, content, source_fp) {
 }
 
 // dist/src/docs/embed.js
-import { dirname as dirname12, join as join21 } from "node:path";
+import { dirname as dirname12, join as join22 } from "node:path";
 import { fileURLToPath } from "node:url";
 function resolveEmbedDaemonPath() {
-  return join21(dirname12(fileURLToPath(import.meta.url)), "embeddings", "embed-daemon.js");
+  return join22(dirname12(fileURLToPath(import.meta.url)), "embeddings", "embed-daemon.js");
 }
 function makeQueryEmbedder() {
   if (embeddingsDisabled())
@@ -70808,7 +70866,7 @@ function normalizeSessionMessage(path2, message) {
   return normalizeContent(path2, raw);
 }
 function resolveEmbedDaemonPath2() {
-  return join22(dirname13(fileURLToPath2(import.meta.url)), "..", "embeddings", "embed-daemon.js");
+  return join23(dirname13(fileURLToPath2(import.meta.url)), "..", "embeddings", "embed-daemon.js");
 }
 function joinSessionMessages(path2, messages) {
   return messages.map((message) => normalizeSessionMessage(path2, message)).filter((part) => part.length > 0).join("\n");
@@ -72716,11 +72774,11 @@ var lib_default = yargsParser;
 
 // dist/src/shell/grep-interceptor.js
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { dirname as dirname14, join as join23 } from "node:path";
+import { dirname as dirname14, join as join24 } from "node:path";
 var SEMANTIC_SEARCH_ENABLED = process.env.HIVEMIND_SEMANTIC_SEARCH !== "false" && !embeddingsDisabled();
 var SEMANTIC_EMBED_TIMEOUT_MS = Number(process.env.HIVEMIND_SEMANTIC_EMBED_TIMEOUT_MS ?? "500");
 function resolveGrepEmbedDaemonPath() {
-  return join23(dirname14(fileURLToPath3(import.meta.url)), "..", "embeddings", "embed-daemon.js");
+  return join24(dirname14(fileURLToPath3(import.meta.url)), "..", "embeddings", "embed-daemon.js");
 }
 var sharedGrepEmbedClient = null;
 function getGrepEmbedClient() {

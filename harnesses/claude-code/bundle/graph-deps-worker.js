@@ -2,9 +2,9 @@
 
 // dist/src/cli/graph-deps.js
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 
 // dist/src/cli/util.js
 import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync, symlinkSync, unlinkSync, lstatSync } from "node:fs";
@@ -68,31 +68,34 @@ function warn(msg) {
 }
 
 // dist/src/cli/embeddings.js
-import { copyFileSync, chmodSync, existsSync as existsSync3, lstatSync as lstatSync2, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync3, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // dist/src/embeddings/protocol.js
+import { lstatSync as lstatSync2, mkdirSync as mkdirSync2, chmodSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 
 // dist/src/user-config.js
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname2, join as join3 } from "node:path";
 
 // dist/src/cli/embeddings.js
-var SHARED_DIR = join3(HOME, ".hivemind", "embed-deps");
-var SHARED_NODE_MODULES = join3(SHARED_DIR, "node_modules");
-var SHARED_DAEMON_PATH = join3(SHARED_DIR, "embed-daemon.js");
+var SHARED_DIR = join4(HOME, ".hivemind", "embed-deps");
+var SHARED_NODE_MODULES = join4(SHARED_DIR, "node_modules");
+var SHARED_DAEMON_PATH = join4(SHARED_DIR, "embed-daemon.js");
 
 // dist/src/cli/graph-deps.js
 function isGraphDepsInstalled(sharedNodeModules = SHARED_NODE_MODULES, specs = treeSitterSpecs()) {
   if (specs.length === 0)
     return false;
-  return specs.every((s) => existsSync4(join4(sharedNodeModules, s.slice(0, s.lastIndexOf("@")))));
+  return specs.every((s) => existsSync4(join5(sharedNodeModules, s.slice(0, s.lastIndexOf("@")))));
 }
-function treeSitterSpecs(pkgJsonPath = join4(pkgRoot(), "package.json")) {
+function treeSitterSpecs(pkgJsonPath = join5(pkgRoot(), "package.json")) {
   let opt = {};
   try {
     const pkg = JSON.parse(readFileSync4(pkgJsonPath, "utf8"));
@@ -123,8 +126,8 @@ function ensureGraphDeps(deps = {}) {
       warnFn(`  Graph          no tree-sitter optionalDependencies found in package.json \u2014 skipping`);
       return;
     }
-    const marker = join4(sharedDir, ".graph-deps");
-    const attemptFile = join4(sharedDir, ".graph-deps.attempt");
+    const marker = join5(sharedDir, ".graph-deps");
+    const attemptFile = join5(sharedDir, ".graph-deps.attempt");
     const wantKey = graphDepsReadyKey(specs);
     if (readMarker(marker) === wantKey && isGraphDepsInstalled(sharedNodeModules, specs)) {
       logFn(`  Graph          tree-sitter parsers already present at ${sharedDir}`);
@@ -135,7 +138,7 @@ function ensureGraphDeps(deps = {}) {
       return;
     }
     ensureDir(sharedDir);
-    const lockDir = join4(sharedDir, ".graph-deps.lock");
+    const lockDir = join5(sharedDir, ".graph-deps.lock");
     const token = lockToken();
     if (!acquireLock(lockDir, token)) {
       logFn(`  Graph          another install holds the lock \u2014 skipping (will retry next session)`);
@@ -150,7 +153,7 @@ function ensureGraphDeps(deps = {}) {
         rmSync2(marker, { force: true });
       } catch {
       }
-      const pkgPath = join4(sharedDir, "package.json");
+      const pkgPath = join5(sharedDir, "package.json");
       if (!existsSync4(pkgPath)) {
         writeJson(pkgPath, { name: "hivemind-embed-deps", version: "1.0.0", private: true, dependencies: {} });
       }
@@ -165,7 +168,7 @@ function ensureGraphDeps(deps = {}) {
       releaseLock(lockDir, token);
     }
   } catch (err) {
-    recordFailure(join4(sharedDir, ".graph-deps.attempt"));
+    recordFailure(join5(sharedDir, ".graph-deps.attempt"));
     warnFn(`  Graph          tree-sitter provisioning failed (${err instanceof Error ? err.message : String(err)}); code graph stays disabled \u2014 everything else works`);
   }
 }
@@ -180,11 +183,11 @@ function lockToken() {
   return `${process.pid}.${randomBytes(8).toString("hex")}`;
 }
 function ownerFile(lockDir) {
-  return join4(lockDir, "owner");
+  return join5(lockDir, "owner");
 }
 function acquireLock(lockDir, token) {
   const claim = () => {
-    mkdirSync3(lockDir);
+    mkdirSync4(lockDir);
     writeFileSync3(ownerFile(lockDir), token);
     return true;
   };
@@ -259,7 +262,7 @@ function defaultRunNpm(specs, cwd) {
     stdio: "inherit"
   });
 }
-function defaultRunHeal(cwd, healScript = join4(pkgRoot(), "scripts", "ensure-tree-sitter.mjs")) {
+function defaultRunHeal(cwd, healScript = join5(pkgRoot(), "scripts", "ensure-tree-sitter.mjs")) {
   if (!existsSync4(healScript)) {
     throw new Error(`heal script missing at ${healScript} \u2014 cannot validate native bindings`);
   }
@@ -271,10 +274,10 @@ function defaultRunHeal(cwd, healScript = join4(pkgRoot(), "scripts", "ensure-tr
 }
 
 // dist/src/utils/debug.js
-import { appendFileSync, mkdirSync as mkdirSync4 } from "node:fs";
-import { dirname as dirname3, join as join5 } from "node:path";
-import { homedir as homedir3 } from "node:os";
-var LOG = join5(homedir3(), ".deeplake", "hook-debug.log");
+import { appendFileSync, mkdirSync as mkdirSync5 } from "node:fs";
+import { dirname as dirname3, join as join6 } from "node:path";
+import { homedir as homedir4 } from "node:os";
+var LOG = join6(homedir4(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -282,7 +285,7 @@ function log2(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync4(dirname3(LOG), { recursive: true });
+    mkdirSync5(dirname3(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {

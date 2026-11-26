@@ -73,6 +73,30 @@ function readStdin() {
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, userInfo } from "node:os";
+
+// dist/src/utils/api-url.js
+var DEFAULT_API_URL = "http://127.0.0.1:8787";
+var LOCAL_HOSTS = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+function isLocalApiUrl(apiUrl) {
+  try {
+    return LOCAL_HOSTS.has(new URL(apiUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function apiUrlAllowed(apiUrl, env = process.env) {
+  return isLocalApiUrl(apiUrl) || env.HOUSEMIND_ALLOW_REMOTE === "1";
+}
+function remoteRefusedMessage(apiUrl) {
+  let host = apiUrl;
+  try {
+    host = new URL(apiUrl).host;
+  } catch {
+  }
+  return `[housemind] not sending memory to ${host}: it is not a local address. Point apiUrl in ~/.deeplake/credentials.json at the local server, or set HOUSEMIND_ALLOW_REMOTE=1 to allow it.`;
+}
+
+// dist/src/config.js
 function loadConfig() {
   const home = homedir();
   const credPath = join(home, ".deeplake", "credentials.json");
@@ -88,13 +112,21 @@ function loadConfig() {
   const orgId = process.env.HIVEMIND_ORG_ID ?? creds?.orgId;
   if (!token || !orgId)
     return null;
+  const apiUrl = process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? DEFAULT_API_URL;
+  if (!apiUrlAllowed(apiUrl)) {
+    try {
+      process.stderr.write(remoteRefusedMessage(apiUrl) + "\n");
+    } catch {
+    }
+    return null;
+  }
   return {
     token,
     orgId,
     orgName: creds?.orgName ?? orgId,
     userName: creds?.userName || userInfo().username || "unknown",
     workspaceId: process.env.HIVEMIND_WORKSPACE_ID ?? creds?.workspaceId ?? "default",
-    apiUrl: process.env.HIVEMIND_API_URL ?? creds?.apiUrl ?? "https://api.deeplake.ai",
+    apiUrl,
     tableName: process.env.HIVEMIND_TABLE ?? "memory",
     sessionsTableName: process.env.HIVEMIND_SESSIONS_TABLE ?? "sessions",
     skillsTableName: process.env.HIVEMIND_SKILLS_TABLE ?? "skills",
@@ -1175,22 +1207,42 @@ var DeeplakeApi = class {
 import { connect } from "node:net";
 import { spawn } from "node:child_process";
 import { openSync as openSync2, closeSync as closeSync2, writeSync, unlinkSync as unlinkSync3, existsSync as existsSync3, readFileSync as readFileSync6 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-var DEFAULT_SOCKET_DIR = "/tmp";
+import { lstatSync, mkdirSync as mkdirSync5, chmodSync } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join7 } from "node:path";
+function defaultSocketDir() {
+  return join7(homedir5(), ".hivemind", "run");
+}
+function ensurePrivateRunDir(dir) {
+  try {
+    mkdirSync5(dir, { recursive: true, mode: 448 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink())
+      return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    if (process.platform !== "win32" && (st.mode & 63) !== 0)
+      chmodSync(dir, 448);
+    return true;
+  } catch {
+    return false;
+  }
+}
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DEFAULT_CLIENT_TIMEOUT_MS = 2e3;
-function socketPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function socketPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
-function pidPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function pidPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }
 
 // dist/src/embeddings/client.js
-var SHARED_DAEMON_PATH = join7(homedir5(), ".hivemind", "embed-deps", "embed-daemon.js");
+var SHARED_DAEMON_PATH = join8(homedir6(), ".hivemind", "embed-deps", "embed-daemon.js");
 var log4 = (m) => log("embed-client", m);
 function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -1200,6 +1252,7 @@ var _recycledStuckDaemon = false;
 var EmbedClient = class {
   socketPath;
   pidPath;
+  socketDir;
   timeoutMs;
   daemonEntry;
   autoSpawn;
@@ -1208,7 +1261,8 @@ var EmbedClient = class {
   helloVerified = false;
   constructor(opts = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
@@ -1442,6 +1496,10 @@ var EmbedClient = class {
     });
   }
   trySpawnDaemon() {
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      log4(`refusing to spawn: ${this.socketDir} is not a private directory owned by this user`);
+      return;
+    }
     let fd;
     try {
       fd = openSync2(this.pidPath, "wx", 384);
@@ -1584,15 +1642,15 @@ async function embedSummaryWithWarmup(text, kind = "document", opts = {}) {
 
 // dist/src/embeddings/disable.js
 import { createRequire } from "node:module";
-import { homedir as homedir7 } from "node:os";
-import { join as join9 } from "node:path";
+import { homedir as homedir8 } from "node:os";
+import { join as join10 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync4, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { dirname as dirname3, join as join8 } from "node:path";
-var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join8(homedir6(), ".deeplake", "config.json");
+import { existsSync as existsSync4, mkdirSync as mkdirSync6, readFileSync as readFileSync7, renameSync as renameSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { dirname as dirname3, join as join9 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join9(homedir7(), ".deeplake", "config.json");
 var _cache = null;
 var _migrated = false;
 function readUserConfig() {
@@ -1618,7 +1676,7 @@ function writeUserConfig(patch) {
   const path = _configPath();
   const dir = dirname3(path);
   if (!existsSync4(dir))
-    mkdirSync5(dir, { recursive: true });
+    mkdirSync6(dir, { recursive: true });
   const tmp = `${path}.tmp.${process.pid}`;
   writeFileSync4(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
   renameSync2(tmp, path);
@@ -1670,7 +1728,7 @@ function deepMerge(base, patch) {
 // dist/src/embeddings/disable.js
 var cachedStatus = null;
 function defaultResolveTransformers() {
-  const sharedDir = join9(homedir7(), ".hivemind", "embed-deps");
+  const sharedDir = join10(homedir8(), ".hivemind", "embed-deps");
   try {
     createRequire(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
     return;
@@ -1701,22 +1759,22 @@ function embeddingsDisabled() {
 }
 
 // dist/src/embeddings/self-heal.js
-import { existsSync as existsSync5, lstatSync, mkdirSync as mkdirSync6, readlinkSync, renameSync as renameSync3, rmSync, symlinkSync, statSync as statSync2 } from "node:fs";
-import { homedir as homedir8 } from "node:os";
-import { basename, dirname as dirname4, join as join10 } from "node:path";
+import { existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync7, readlinkSync, renameSync as renameSync3, rmSync, symlinkSync, statSync as statSync2 } from "node:fs";
+import { homedir as homedir9 } from "node:os";
+import { basename, dirname as dirname4, join as join11 } from "node:path";
 function ensurePluginNodeModulesLink(opts) {
   if (basename(opts.bundleDir) !== "bundle") {
     return { kind: "not-bundle-layout", bundleDir: opts.bundleDir };
   }
-  const target = opts.sharedNodeModules ?? join10(homedir8(), ".hivemind", "embed-deps", "node_modules");
+  const target = opts.sharedNodeModules ?? join11(homedir9(), ".hivemind", "embed-deps", "node_modules");
   const pluginDir = dirname4(opts.bundleDir);
-  const link = join10(pluginDir, "node_modules");
+  const link = join11(pluginDir, "node_modules");
   if (!existsSync5(target)) {
     return { kind: "shared-deps-missing", target };
   }
   let linkStat;
   try {
-    linkStat = lstatSync(link);
+    linkStat = lstatSync2(link);
   } catch {
     return createSymlinkAtomic(target, link);
   }
@@ -1751,7 +1809,7 @@ function createSymlinkAtomic(target, link) {
   try {
     const parent = dirname4(link);
     if (!existsSync5(parent))
-      mkdirSync6(parent, { recursive: true });
+      mkdirSync7(parent, { recursive: true });
     const tmp = `${link}.tmp.${process.pid}`;
     try {
       rmSync(tmp, { force: true });
@@ -1767,12 +1825,12 @@ function createSymlinkAtomic(target, link) {
 
 // dist/src/utils/plugin-state.js
 import { readFileSync as readFileSync8 } from "node:fs";
-import { join as join11 } from "node:path";
-import { homedir as homedir9 } from "node:os";
+import { join as join12 } from "node:path";
+import { homedir as homedir10 } from "node:os";
 var PLUGIN_ID = "hivemind@hivemind";
 function isHivemindPluginEnabled() {
   try {
-    const settingsPath = join11(homedir9(), ".claude", "settings.json");
+    const settingsPath = join12(homedir10(), ".claude", "settings.json");
     const settings = JSON.parse(readFileSync8(settingsPath, "utf-8"));
     const enabledPlugins = settings?.enabledPlugins;
     if (enabledPlugins && typeof enabledPlugins === "object" && PLUGIN_ID in enabledPlugins) {
@@ -1786,7 +1844,7 @@ function isHivemindPluginEnabled() {
 
 // dist/src/hooks/recall.js
 import { fileURLToPath } from "node:url";
-import { dirname as dirname6, join as join13 } from "node:path";
+import { dirname as dirname6, join as join14 } from "node:path";
 
 // dist/src/hooks/shared/recall-gate.js
 function proactiveRecallDisabled(env = process.env) {
@@ -1987,16 +2045,16 @@ function withDeadline(p, ms, fallback) {
 }
 
 // dist/src/hooks/shared/recall-events.js
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync7 } from "node:fs";
-import { homedir as homedir10 } from "node:os";
-import { join as join12, dirname as dirname5 } from "node:path";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync8 } from "node:fs";
+import { homedir as homedir11 } from "node:os";
+import { join as join13, dirname as dirname5 } from "node:path";
 function eventsPath() {
-  return join12(homedir10(), ".deeplake", "recall-events.jsonl");
+  return join13(homedir11(), ".deeplake", "recall-events.jsonl");
 }
 function recordRecallEvent(ev, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
   try {
     const path = eventsPath();
-    mkdirSync7(dirname5(path), { recursive: true });
+    mkdirSync8(dirname5(path), { recursive: true });
     appendFileSync2(path, JSON.stringify({ ts: nowIso, ...ev }) + "\n");
   } catch {
   }
@@ -2011,7 +2069,7 @@ var WARMUP_BUDGET_MS = Math.min(parsePositive(process.env.HIVEMIND_RECALL_WARMUP
 var TIMED_OUT = { kind: "timeout" };
 var __bundleDir = dirname6(fileURLToPath(import.meta.url));
 function resolveDaemonPath() {
-  return join13(__bundleDir, "embeddings", "embed-daemon.js");
+  return join14(__bundleDir, "embeddings", "embed-daemon.js");
 }
 function emit(additionalContext) {
   console.log(JSON.stringify({

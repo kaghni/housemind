@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 
 // dist/src/hooks/wiki-worker.js
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync4, appendFileSync as appendFileSync3, mkdirSync as mkdirSync5, rmSync } from "node:fs";
+import { readFileSync as readFileSync5, writeFileSync as writeFileSync3, existsSync as existsSync4, appendFileSync as appendFileSync3, mkdirSync as mkdirSync6, rmSync } from "node:fs";
 import { execFileSync as execFileSync2 } from "node:child_process";
+
+// dist/src/hooks/wiki-worker-spawn.js
+import { realpathSync } from "node:fs";
+import { basename, dirname, join as join2 } from "node:path";
 
 // dist/src/utils/resolve-cli-bin.js
 import { execFileSync } from "node:child_process";
@@ -23,11 +27,52 @@ var CLAUDE_FLAGS = [
   "--permission-mode",
   "bypassPermissions"
 ];
-function buildClaudeInvocation(claudeBin, prompt) {
+function permissionRulePath(absPath) {
+  const win = /^([A-Za-z]):[\\/](.*)$/.exec(absPath);
+  if (win)
+    return `//${win[1].toLowerCase()}/${win[2].replace(/\\/g, "/")}`;
+  return `/${absPath}`;
+}
+function pathSpellings(p) {
+  let resolved = p;
+  try {
+    resolved = join2(realpathSync(dirname(p)), basename(p));
+  } catch {
+  }
+  return resolved === p ? [p] : [p, resolved];
+}
+function scopedClaudeFlags(scope) {
+  const rule = (tool, p) => pathSpellings(p).map((x) => `${tool}(${permissionRulePath(x)})`);
+  const allowed = [.../* @__PURE__ */ new Set([
+    ...scope.read.flatMap((p) => rule("Read", p)),
+    // Edit(path) rules govern every file-writing tool, Write included; a
+    // Write(path) rule is ignored with a warning (claude 2.1.x).
+    ...rule("Edit", scope.write)
+  ])];
+  return [
+    "--no-session-persistence",
+    "--model",
+    "haiku",
+    "--tools",
+    "Read,Write,Edit",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--permission-mode",
+    "dontAsk",
+    "--allowedTools",
+    ...allowed
+  ];
+}
+function quoteForShell(arg) {
+  return arg === "" || /[\s()"&|<>^]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
+}
+function buildClaudeInvocation(claudeBin, prompt, scope) {
+  const flags = scope ? scopedClaudeFlags(scope) : [...CLAUDE_FLAGS];
   if (binNeedsShell(claudeBin)) {
     return {
       file: shellFile(claudeBin),
-      args: ["-p", ...CLAUDE_FLAGS],
+      args: ["-p", ...scope ? flags.map(quoteForShell) : flags],
       // windowsHide: the wiki worker is a detached, console-less process, so
       // without CREATE_NO_WINDOW Windows allocates a visible console window
       // (titled after the CLI exe) for the child. No-op on POSIX.
@@ -36,20 +81,20 @@ function buildClaudeInvocation(claudeBin, prompt) {
   }
   return {
     file: claudeBin,
-    args: ["-p", prompt, ...CLAUDE_FLAGS],
+    args: ["-p", prompt, ...flags],
     options: { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
   };
 }
 
 // dist/src/hooks/wiki-worker.js
-import { dirname as dirname3, join as join8 } from "node:path";
+import { dirname as dirname4, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // dist/src/utils/debug.js
 import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname, join as join2 } from "node:path";
+import { dirname as dirname2, join as join3 } from "node:path";
 import { homedir as homedir2 } from "node:os";
-var LOG = join2(homedir2(), ".deeplake", "hook-debug.log");
+var LOG = join3(homedir2(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -60,7 +105,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync(dirname(LOG), { recursive: true });
+    mkdirSync(dirname2(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -79,7 +124,7 @@ function deeplakeClientHeader() {
 // dist/src/hooks/summary-state.js
 import { readFileSync, writeFileSync, writeSync, mkdirSync as mkdirSync2, existsSync, unlinkSync, openSync, closeSync, statSync } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // dist/src/utils/atomic-write.js
 import { renameSync as fsRenameSync, unlinkSync as fsUnlinkSync } from "node:fs";
@@ -118,13 +163,13 @@ function defaultBackoff(attempt) {
 
 // dist/src/hooks/summary-state.js
 var dlog = (msg) => log("summary-state", msg);
-var STATE_DIR = join3(homedir3(), ".claude", "hooks", "summary-state");
+var STATE_DIR = join4(homedir3(), ".claude", "hooks", "summary-state");
 var YIELD_BUF = new Int32Array(new SharedArrayBuffer(4));
 function statePath(sessionId) {
-  return join3(STATE_DIR, `${sessionId}.json`);
+  return join4(STATE_DIR, `${sessionId}.json`);
 }
 function lockPath(sessionId) {
-  return join3(STATE_DIR, `${sessionId}.lock`);
+  return join4(STATE_DIR, `${sessionId}.lock`);
 }
 function readState(sessionId) {
   const p = statePath(sessionId);
@@ -202,14 +247,14 @@ function releaseLock(sessionId) {
 // dist/src/hooks/session-event-cache.js
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, readdirSync, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { join as join4 } from "node:path";
-var CACHE_DIR = join4(homedir4(), ".claude", "hooks", "session-cache");
+import { join as join5 } from "node:path";
+var CACHE_DIR = join5(homedir4(), ".claude", "hooks", "session-cache");
 function sessionEventCacheDisabled() {
   const v = process.env.HIVEMIND_SESSION_EVENT_CACHE;
   return v === "0" || v === "false";
 }
 function sessionEventCachePath(sessionId) {
-  return join4(CACHE_DIR, `${sessionId}.jsonl`);
+  return join5(CACHE_DIR, `${sessionId}.jsonl`);
 }
 function readSessionEventCache(sessionId) {
   if (!sessionId || sessionEventCacheDisabled())
@@ -506,22 +551,42 @@ async function uploadSummary(query2, params) {
 import { connect } from "node:net";
 import { spawn } from "node:child_process";
 import { openSync as openSync2, closeSync as closeSync2, writeSync as writeSync2, unlinkSync as unlinkSync3, existsSync as existsSync2, readFileSync as readFileSync3 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join5 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { join as join7 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-var DEFAULT_SOCKET_DIR = "/tmp";
+import { lstatSync, mkdirSync as mkdirSync4, chmodSync } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join6 } from "node:path";
+function defaultSocketDir() {
+  return join6(homedir5(), ".hivemind", "run");
+}
+function ensurePrivateRunDir(dir) {
+  try {
+    mkdirSync4(dir, { recursive: true, mode: 448 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink())
+      return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    if (process.platform !== "win32" && (st.mode & 63) !== 0)
+      chmodSync(dir, 448);
+    return true;
+  } catch {
+    return false;
+  }
+}
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DEFAULT_CLIENT_TIMEOUT_MS = 2e3;
-function socketPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function socketPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
-function pidPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function pidPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }
 
 // dist/src/embeddings/client.js
-var SHARED_DAEMON_PATH = join5(homedir5(), ".hivemind", "embed-deps", "embed-daemon.js");
+var SHARED_DAEMON_PATH = join7(homedir6(), ".hivemind", "embed-deps", "embed-daemon.js");
 var log2 = (m) => log("embed-client", m);
 function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
@@ -531,6 +596,7 @@ var _recycledStuckDaemon = false;
 var EmbedClient = class {
   socketPath;
   pidPath;
+  socketDir;
   timeoutMs;
   daemonEntry;
   autoSpawn;
@@ -539,7 +605,8 @@ var EmbedClient = class {
   helloVerified = false;
   constructor(opts = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
@@ -773,6 +840,10 @@ var EmbedClient = class {
     });
   }
   trySpawnDaemon() {
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      log2(`refusing to spawn: ${this.socketDir} is not a private directory owned by this user`);
+      return;
+    }
     let fd;
     try {
       fd = openSync2(this.pidPath, "wx", 384);
@@ -915,15 +986,15 @@ async function embedSummaryWithWarmup(text, kind = "document", opts = {}) {
 
 // dist/src/embeddings/disable.js
 import { createRequire } from "node:module";
-import { homedir as homedir7 } from "node:os";
-import { join as join7 } from "node:path";
+import { homedir as homedir8 } from "node:os";
+import { join as join9 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/user-config.js
-import { existsSync as existsSync3, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { dirname as dirname2, join as join6 } from "node:path";
-var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join6(homedir6(), ".deeplake", "config.json");
+import { existsSync as existsSync3, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir7 } from "node:os";
+import { dirname as dirname3, join as join8 } from "node:path";
+var _configPath = () => process.env.HIVEMIND_CONFIG_PATH ?? join8(homedir7(), ".deeplake", "config.json");
 var _cache = null;
 var _migrated = false;
 function readUserConfig() {
@@ -947,9 +1018,9 @@ function writeUserConfig(patch) {
   const current = readUserConfig();
   const merged = deepMerge(current, patch);
   const path = _configPath();
-  const dir = dirname2(path);
+  const dir = dirname3(path);
   if (!existsSync3(dir))
-    mkdirSync4(dir, { recursive: true });
+    mkdirSync5(dir, { recursive: true });
   const tmp = `${path}.tmp.${process.pid}`;
   writeFileSync2(tmp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
   renameSync(tmp, path);
@@ -1001,7 +1072,7 @@ function deepMerge(base, patch) {
 // dist/src/embeddings/disable.js
 var cachedStatus = null;
 function defaultResolveTransformers() {
-  const sharedDir = join7(homedir7(), ".hivemind", "embed-deps");
+  const sharedDir = join9(homedir8(), ".hivemind", "embed-deps");
   try {
     createRequire(pathToFileURL(`${sharedDir}/`).href).resolve("@huggingface/transformers");
     return;
@@ -1035,11 +1106,11 @@ function embeddingsDisabled() {
 var dlog2 = (msg) => log("wiki-worker", msg);
 var cfg = JSON.parse(readFileSync5(process.argv[2], "utf-8"));
 var tmpDir = cfg.tmpDir;
-var tmpJsonl = join8(tmpDir, "session.jsonl");
-var tmpSummary = join8(tmpDir, "summary.md");
+var tmpJsonl = join10(tmpDir, "session.jsonl");
+var tmpSummary = join10(tmpDir, "summary.md");
 function wlog(msg) {
   try {
-    mkdirSync5(cfg.hooksDir, { recursive: true });
+    mkdirSync6(cfg.hooksDir, { recursive: true });
     appendFileSync3(cfg.wikiLog, `[${utcTimestamp()}] wiki-worker(${cfg.sessionId}): ${msg}
 `);
   } catch {
@@ -1195,7 +1266,7 @@ async function main() {
     let execSucceeded = false;
     const summaryBeforeExec = existsSync4(tmpSummary) ? readFileSync5(tmpSummary, "utf-8") : null;
     try {
-      const inv = buildClaudeInvocation(cfg.claudeBin, prompt);
+      const inv = buildClaudeInvocation(cfg.claudeBin, prompt, { read: [tmpJsonl, tmpSummary], write: tmpSummary });
       execFileSync2(inv.file, inv.args, {
         ...inv.options,
         timeout: 12e4,
@@ -1224,7 +1295,7 @@ async function main() {
         const vpath = `/summaries/${cfg.userName}/${fname}`;
         let embedding = null;
         if (!embeddingsDisabled()) {
-          const daemonEntry = join8(dirname3(fileURLToPath(import.meta.url)), "embeddings", "embed-daemon.js");
+          const daemonEntry = join10(dirname4(fileURLToPath(import.meta.url)), "embeddings", "embed-daemon.js");
           embedding = await embedSummaryWithWarmup(text, "document", { daemonEntry, log: wlog });
         }
         const result = await uploadSummary(query, {

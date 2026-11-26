@@ -2,32 +2,52 @@
 
 // dist/src/embeddings/daemon.js
 import { createServer } from "node:net";
-import { unlinkSync, writeFileSync, existsSync, mkdirSync as mkdirSync2, chmodSync } from "node:fs";
+import { unlinkSync, existsSync, chmodSync as chmodSync2, lstatSync as lstatSync2, openSync, writeSync, closeSync, constants as fsConstants } from "node:fs";
 
 // dist/src/embeddings/nomic.js
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/embeddings/protocol.js
+import { lstatSync, mkdirSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var PROTOCOL_VERSION = 1;
-var DEFAULT_SOCKET_DIR = "/tmp";
+function defaultSocketDir() {
+  return join(homedir(), ".hivemind", "run");
+}
+function ensurePrivateRunDir(dir) {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 448 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink())
+      return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      return false;
+    if (process.platform !== "win32" && (st.mode & 63) !== 0)
+      chmodSync(dir, 448);
+    return true;
+  } catch {
+    return false;
+  }
+}
 var DEFAULT_MODEL_REPO = "nomic-ai/nomic-embed-text-v1.5";
 var DEFAULT_DTYPE = "q8";
 var DEFAULT_DIMS = 768;
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DOC_PREFIX = "search_document: ";
 var QUERY_PREFIX = "search_query: ";
-function socketPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function socketPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
-function pidPathFor(uid, dir = DEFAULT_SOCKET_DIR) {
+function pidPathFor(uid, dir = defaultSocketDir()) {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }
 
 // dist/src/embeddings/nomic.js
-async function _importFromCanonicalSharedDeps(sharedDir = join(homedir(), ".hivemind", "embed-deps")) {
+async function _importFromCanonicalSharedDeps(sharedDir = join2(homedir2(), ".hivemind", "embed-deps")) {
   const base = pathToFileURL(`${sharedDir}/`).href;
   const absMain = createRequire(base).resolve("@huggingface/transformers");
   const mod = await import(pathToFileURL(absMain).href);
@@ -134,10 +154,10 @@ var NomicEmbedder = class {
 };
 
 // dist/src/utils/debug.js
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname, join as join2 } from "node:path";
-import { homedir as homedir2 } from "node:os";
-var LOG = join2(homedir2(), ".deeplake", "hook-debug.log");
+import { appendFileSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { dirname, join as join3 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+var LOG = join3(homedir3(), ".deeplake", "hook-debug.log");
 function isDebug() {
   return process.env.HIVEMIND_DEBUG === "1";
 }
@@ -145,7 +165,7 @@ function log(tag, msg) {
   if (!isDebug())
     return;
   try {
-    mkdirSync(dirname(LOG), { recursive: true });
+    mkdirSync2(dirname(LOG), { recursive: true });
     appendFileSync(LOG, `${(/* @__PURE__ */ new Date()).toISOString()} [${tag}] ${msg}
 `);
   } catch {
@@ -158,6 +178,20 @@ function getUid() {
   const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
   return uid !== void 0 ? String(uid) : process.env.USER ?? "default";
 }
+function writePidFileNoFollow(pidPath, pid) {
+  try {
+    if (lstatSync2(pidPath).isSymbolicLink())
+      unlinkSync(pidPath);
+  } catch {
+  }
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(pidPath, flags, 384);
+  try {
+    writeSync(fd, String(pid));
+  } finally {
+    closeSync(fd);
+  }
+}
 var EmbedDaemon = class {
   server = null;
   embedder;
@@ -166,9 +200,11 @@ var EmbedDaemon = class {
   idleTimeoutMs;
   idleTimer = null;
   daemonPath;
+  socketDir;
   constructor(opts = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -176,8 +212,10 @@ var EmbedDaemon = class {
     this.daemonPath = opts.daemonPath ?? process.argv[1] ?? "";
   }
   async start() {
-    mkdirSync2(this.socketPath.replace(/\/[^/]+$/, ""), { recursive: true });
-    writeFileSync(this.pidPath, String(process.pid), { mode: 384 });
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      throw new Error(`refusing to use ${this.socketDir}: not a private directory owned by this user`);
+    }
+    writePidFileNoFollow(this.pidPath, process.pid);
     if (existsSync(this.socketPath)) {
       try {
         unlinkSync(this.socketPath);
@@ -192,7 +230,7 @@ var EmbedDaemon = class {
       this.server.listen(this.socketPath, () => {
         process.umask(prevUmask);
         try {
-          chmodSync(this.socketPath, 384);
+          chmodSync2(this.socketPath, 384);
         } catch {
         }
         log2(`listening on ${this.socketPath}`);
@@ -325,5 +363,6 @@ if (invokedDirectly) {
   });
 }
 export {
-  EmbedDaemon
+  EmbedDaemon,
+  writePidFileNoFollow
 };
