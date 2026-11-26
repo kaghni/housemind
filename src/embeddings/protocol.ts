@@ -1,8 +1,10 @@
 // Shared types for the embedding daemon <-> client IPC.
 // Newline-delimited JSON over Unix socket.
 
-import { lstatSync, mkdirSync, chmodSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, chmodSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { connect } from "node:net";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
 export type EmbedKind = "document" | "query";
@@ -67,7 +69,16 @@ export const PROTOCOL_VERSION = 1;
  * first and receive every transcript sent for embedding.
  */
 export function defaultSocketDir(): string {
-  return join(homedir(), ".hivemind", "run");
+  const preferred = join(homedir(), ".hivemind", "run");
+  // A Unix socket path is capped at 104 bytes on macOS (108 on Linux), and
+  // listen() fails with EINVAL past it. A long home directory falls back to
+  // a per-user dir in /tmp; ensurePrivateRunDir() refuses it unless it is a
+  // real directory owned by this user, so another user cannot pre-create it.
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    const sock = join(preferred, `hivemind-embed-${process.getuid()}.sock`);
+    if (Buffer.byteLength(sock) > 100) return `/tmp/hivemind-run-${process.getuid()}`;
+  }
+  return preferred;
 }
 
 /**
@@ -100,10 +111,57 @@ export const DEFAULT_CLIENT_TIMEOUT_MS = 2000;
 export const DOC_PREFIX = "search_document: ";
 export const QUERY_PREFIX = "search_query: ";
 
+/**
+ * Who the daemon belongs to, as used in its socket and pidfile names. The uid
+ * on POSIX; on Windows (no getuid) the account name. Read from os.userInfo(),
+ * never from process.env (see standalone-embed-client.ts on why env reads are
+ * kept out of these bundles).
+ */
+export function embedUserId(): string {
+  if (typeof process.getuid === "function") return String(process.getuid());
+  let name = "";
+  try { name = userInfo().username; } catch { /* no account info */ }
+  return name.replace(/[^A-Za-z0-9_.-]/g, "_") || "default";
+}
+
+/** True for a Windows named-pipe path (`\\.\pipe\...`). */
+export function isPipePath(p: string): boolean {
+  return p.startsWith("\\\\.\\pipe\\");
+}
+
+/**
+ * Where the daemon listens. POSIX: a Unix socket in `dir`. Windows: Node IPC
+ * needs a named pipe; its name carries a short hash of `dir`, so a test's
+ * private dir gets its own pipe and the daemon and every client still agree.
+ */
 export function socketPathFor(uid: number | string, dir = defaultSocketDir()): string {
+  if (process.platform === "win32") {
+    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 12);
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+  }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
 
 export function pidPathFor(uid: number | string, dir = defaultSocketDir()): string {
-  return `${dir}/hivemind-embed-${uid}.pid`;
+  return join(dir, `hivemind-embed-${uid}.pid`);
+}
+
+/**
+ * Might a daemon be listening at `socketPath`? A Unix socket is a file, so
+ * POSIX checks for it; a named pipe is not, so on Windows this says "maybe"
+ * and the caller's connect attempt decides.
+ */
+export function socketMayExist(socketPath: string): boolean {
+  return isPipePath(socketPath) ? true : existsSync(socketPath);
+}
+
+/** Resolve true when something accepts a connection at `socketPath`. */
+export function probeSocket(socketPath: string, timeoutMs = 200): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = connect(socketPath);
+    const done = (ok: boolean) => { clearTimeout(timer); sock.destroy(); resolve(ok); };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    sock.once("connect", () => done(true));
+    sock.once("error", () => done(false));
+  });
 }

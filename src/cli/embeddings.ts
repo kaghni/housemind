@@ -1,9 +1,8 @@
 import { copyFileSync, chmodSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import { HOME, ensureDir, log, pkgRoot, symlinkForce, warn, writeJson } from "./util.js";
-import { pidPathFor, socketPathFor } from "../embeddings/protocol.js";
+import { embedUserId, isPipePath, pidPathFor, socketPathFor, socketMayExist } from "../embeddings/protocol.js";
 import { getEmbeddingsEnabled, setEmbeddingsEnabled } from "../user-config.js";
 import { ensureGraphDeps } from "./graph-deps.js";
 
@@ -120,10 +119,14 @@ function ensureSharedDeps(): void {
       private: true,
       dependencies: { ...(existing.dependencies ?? {}), [TRANSFORMERS_PKG]: TRANSFORMERS_RANGE },
     });
-    execFileSync("npm", ["install", "--omit=dev", "--no-package-lock", "--no-audit", "--no-fund"], {
-      cwd: SHARED_DIR,
-      stdio: "inherit",
-    });
+    // npm is npm.cmd on Windows, which only runs through a shell; the args
+    // are fixed strings, so the shell sees no outside input.
+    execFileSync(process.platform === "win32" ? "npm.cmd" : "npm",
+      ["install", "--omit=dev", "--no-package-lock", "--no-audit", "--no-fund"], {
+        cwd: SHARED_DIR,
+        stdio: "inherit",
+        shell: process.platform === "win32",
+      });
   } else {
     log(`  Embeddings     shared deps already present at ${SHARED_DIR}`);
   }
@@ -259,7 +262,7 @@ export function disableEmbeddings(): void {
  * In that case we skip the kill and only clean up the file artifacts.
  */
 export function killEmbedDaemon(socketDir?: string): void {
-  const uid = typeof process.getuid === "function" ? process.getuid() : userInfo().uid;
+  const uid = embedUserId();
   // socketDir override is for tests only — production lives in ~/.hivemind/run
   // (the protocol default). Tests pass mkdtemp dirs so they don't collide
   // with any real daemon for the same uid on the same machine.
@@ -278,7 +281,9 @@ export function killEmbedDaemon(socketDir?: string): void {
     log(`  Embeddings     pidfile present but socket dead — skipping SIGTERM on possibly-stale pid ${pid}`);
   }
 
-  try { unlinkSync(sockPath); } catch { /* not present */ }
+  if (!isPipePath(sockPath)) {
+    try { unlinkSync(sockPath); } catch { /* not present */ }
+  }
   try { unlinkSync(pidPath); } catch { /* not present */ }
 }
 
@@ -292,9 +297,9 @@ export function killEmbedDaemon(socketDir?: string): void {
  * isn't actually there.
  */
 export function _isDaemonAliveOnSocket(sockPath: string, timeoutMs: number = 200): boolean {
-  if (!existsSync(sockPath)) return false;
+  if (!socketMayExist(sockPath)) return false;
   try {
-    const child = spawnSync("node", [
+    const child = spawnSync(process.execPath, [
       "-e",
       `const n=require("node:net");` +
       `const s=n.connect(${JSON.stringify(sockPath)});` +

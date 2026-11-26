@@ -11,7 +11,9 @@ import {
   DEFAULT_IDLE_TIMEOUT_MS,
   PROTOCOL_VERSION,
   defaultSocketDir,
+  embedUserId,
   ensurePrivateRunDir,
+  isPipePath,
   pidPathFor,
   socketPathFor,
   type DaemonRequest,
@@ -22,13 +24,10 @@ import {
   type PingRequest,
 } from "./protocol.js";
 import { log as _log } from "../utils/debug.js";
+import { isDirectRun } from "../utils/direct-run.js";
 
 const log = (m: string) => _log("embed-daemon", m);
 
-function getUid(): string {
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  return uid !== undefined ? String(uid) : (process.env.USER ?? "default");
-}
 
 /**
  * Write the pidfile without following a symlink planted at its path: drop a
@@ -66,7 +65,7 @@ export class EmbedDaemon {
   private socketDir: string;
 
   constructor(opts: DaemonOptions = {}) {
-    const uid = getUid();
+    const uid = embedUserId();
     const dir = opts.socketDir ?? defaultSocketDir();
     this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
@@ -84,7 +83,9 @@ export class EmbedDaemon {
     // placeholder during spawn to avoid a race; now that the daemon is live,
     // replace it with ours so subsequent clients see the long-lived pid.
     writePidFileNoFollow(this.pidPath, process.pid);
-    if (existsSync(this.socketPath)) {
+    // A named pipe (Windows) is not a file and vanishes with its server, so
+    // only a Unix socket can be left stale.
+    if (!isPipePath(this.socketPath) && existsSync(this.socketPath)) {
       // Stale from a previous crash. unlink so bind() can succeed.
       try { unlinkSync(this.socketPath); } catch { /* best-effort */ }
     }
@@ -103,7 +104,9 @@ export class EmbedDaemon {
       const prevUmask = process.umask(0o177);
       this.server!.listen(this.socketPath, () => {
         process.umask(prevUmask);
-        try { chmodSync(this.socketPath, 0o600); } catch { /* best-effort */ }
+        if (!isPipePath(this.socketPath)) {
+          try { chmodSync(this.socketPath, 0o600); } catch { /* best-effort */ }
+        }
         log(`listening on ${this.socketPath}`);
         resolve();
       });
@@ -125,7 +128,7 @@ export class EmbedDaemon {
 
   shutdown(): void {
     try { this.server?.close(); } catch { /* best-effort */ }
-    try { if (existsSync(this.socketPath)) unlinkSync(this.socketPath); } catch { /* best-effort */ }
+    try { if (!isPipePath(this.socketPath) && existsSync(this.socketPath)) unlinkSync(this.socketPath); } catch { /* best-effort */ }
     try { if (existsSync(this.pidPath)) unlinkSync(this.pidPath); } catch { /* best-effort */ }
     process.exit(0);
   }
@@ -225,7 +228,10 @@ export class EmbedDaemon {
 }
 
 /* v8 ignore start — CLI entrypoint, only runs when file is node's argv[1] */
-const invokedDirectly = import.meta.url === `file://${process.argv[1]}`
+// isDirectRun compares resolved paths, so it also matches a Windows argv[1]
+// (`C:\\...\\embed-daemon.js`), which the two string checks never did.
+const invokedDirectly = isDirectRun(import.meta.url)
+  || import.meta.url === `file://${process.argv[1]}`
   || (process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? ""));
 
 if (invokedDirectly) {
