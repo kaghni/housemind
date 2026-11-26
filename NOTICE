@@ -1,0 +1,33 @@
+Housemind
+A modified version of Hivemind by Activeloop (https://github.com/activeloopai/hivemind),
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Hivemind is Copyright Activeloop and its contributors.
+
+Modifications (Apache License 2.0, section 4(b)): starting from Hivemind
+v0.7.148 (upstream commit a2b92decc150e1537b2b596ed115d2514086786d), the
+following files were changed or added. Every change is also visible in this
+repository's git history.
+
+Changed:
+  src/hooks/capture.ts               embed at most 4,000 characters of a transcript line
+  src/embeddings/daemon.ts           serialise embeds, queries first; pidfile written without following symlinks
+  src/embeddings/protocol.ts         socket and pidfile in a private per-user directory
+  src/embeddings/client.ts           same
+  src/embeddings/standalone-embed-client.ts   same
+  src/cli/embeddings.ts              comment for the new socket directory
+  src/config.ts                      local default API URL; refuse non-local hosts
+  src/notifications/index.ts         same check before the notification sources run
+  src/notifications/sources/*.ts     local default API URL
+  src/hooks/wiki-worker-spawn.ts     summary call scoped to its own files, no bypassed permissions
+  src/hooks/wiki-worker.ts           uses the scoped summary call
+  src/hooks/codex/wiki-worker.ts     codex summary call sandboxed
+  .claude-plugin/marketplace.json    installs from this repository
+  tests/...                          tests for the above, and updated expectations
+  README.md                          rewritten for Housemind (upstream's is UPSTREAM-README.md)
+
+Added:
+  src/utils/api-url.ts
+  local-server/                      the local Postgres backend
+  harnesses/claude-code/bundle/      the built plugin, committed so it installs from git
+  NOTICE
