@@ -163,6 +163,21 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(rows), 1, "update must not duplicate rows")
         self.assertEqual(rows[0]["content"], "updated notes")
 
+    def test_03_like_escape_backslash_runs(self):
+        r"""The memory shell sends `LIKE '/x/%' ESCAPE '\'` (one backslash in
+        standard-conforming syntax). Under standard_conforming_strings off it
+        was a syntax error, so grep/find/ls over the memory folder failed."""
+        rows = self.query(
+            'SELECT path FROM "memory" WHERE (path = \'/summaries\' OR '
+            "path LIKE '/summaries/%' ESCAPE '\\') ORDER BY path"
+        )
+        self.assertEqual([r["path"] for r in rows], ["/summaries/a.md", "/summaries/b.md"])
+        # The escape must still work: `\_` matches a literal underscore only.
+        rows = self.query(
+            "SELECT path FROM \"memory\" WHERE path LIKE '/summaries/a\\\\_%' ESCAPE '\\'"
+        )
+        self.assertEqual(rows, [])
+
     def test_04_recall_ranks_by_cosine_and_excludes_unembedded(self):
         rows = self.query(
             "SELECT path, project, last_update_date, "
