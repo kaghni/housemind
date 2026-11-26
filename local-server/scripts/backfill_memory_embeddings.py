@@ -7,8 +7,8 @@ summary_embedding on rows where it is empty. Safe to re-run.
     ./.venv/bin/python scripts/backfill_memory_embeddings.py <workspace-schema>
 
 The schema is your workspace id as the server names it (lower-cased, anything
-outside [a-z0-9_] replaced by `_`); `psql -c '\dn' housemind` lists them.
-Needs the plugin's embed daemon running (macOS/Linux: a Unix socket in /tmp).
+outside [a-z0-9_] replaced by `_`); `psql -c '\\dn' housemind` lists them.
+Needs the plugin's embed daemon running (macOS/Linux: a Unix socket in ~/.hivemind/run).
 """
 import json
 import os
@@ -17,8 +17,9 @@ import sys
 
 import psycopg
 
-SOCKET = f"/tmp/hivemind-embed-{os.getuid()}.sock"
-DSN = os.environ.get("HIVEMIND_LOCAL_DSN", "dbname=housemind")
+# Housemind keeps the daemon socket in a private per-user dir, not /tmp.
+SOCKET = os.path.join(os.path.expanduser("~"), ".hivemind", "run", f"hivemind-embed-{os.getuid()}.sock")
+DSN = os.environ.get("HIVEMIND_LOCAL_DSN", "dbname=housemind user=housemind")
 
 
 def embed(text: str, request_id: int) -> list[float]:

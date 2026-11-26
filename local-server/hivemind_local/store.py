@@ -25,7 +25,7 @@ _SAFE_SCHEMA_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
 def dsn() -> str:
-    return os.environ.get("HIVEMIND_LOCAL_DSN", "dbname=housemind")
+    return os.environ.get("HIVEMIND_LOCAL_DSN", "dbname=housemind user=housemind")
 
 
 def safe_schema(workspace: str) -> str:
