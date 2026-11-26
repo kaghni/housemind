@@ -1,0 +1,90 @@
+# Housemind end-to-end: the real setup scripts on a clean machine, then a fake
+# session through the plugin's built hooks, ending with automatic semantic
+# recall injecting a stored summary. Windows is the point; macOS runs the same
+# proof as the reference.
+name: housemind-e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [housemind]
+  pull_request:
+    branches: [housemind]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # ---- Windows: EDB-style Postgres with a postgres superuser + password,
+      # then the real setup.ps1 (non-interactive, no scheduled task).
+      - name: Postgres (Windows)
+        if: runner.os == 'Windows'
+        uses: ikalnytskyi/action-setup-postgres@v6
+        with:
+          username: postgres
+          password: ci-superuser-pw
+          port: 5432
+
+      - name: setup.ps1 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: local-server
+        run: |
+          .\windows\setup.ps1 -PgPassword ci-superuser-pw -NoScheduledTask -Port 8787
+
+      # ---- macOS: Homebrew Postgres (superuser = the login user), then the
+      # real install.sh with the server run for this job instead of launchd.
+      - name: Postgres (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@16
+          brew services start postgresql@16
+          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+          for i in $(seq 1 30); do "$(brew --prefix postgresql@16)/bin/pg_isready" && break; sleep 1; done
+
+      - name: install.sh (macOS)
+        if: runner.os == 'macOS'
+        working-directory: local-server
+        env:
+          HOUSEMIND_NO_LAUNCHD: "1"
+        run: ./macos/install.sh
+
+      - name: The server's role is not a superuser
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then export PGPASSWORD=ci-superuser-pw PGUSER=postgres PGHOST=127.0.0.1; fi
+          test "$(psql -d postgres -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = 'housemind'")" = "f"
+
+      - name: The server refuses a browser-style request
+        shell: bash
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' \
+            --data '{"query":"SELECT 1"}' http://127.0.0.1:8787/workspaces/default/tables/query)
+          test "$code" = "401"
+
+      - name: Capture, embed, recall
+        shell: bash
+        run: node local-server/scripts/e2e_recall.mjs harnesses/claude-code
+
+      - name: Server log
+        if: always()
+        shell: bash
+        run: cat local-server/housemind-server.log || true

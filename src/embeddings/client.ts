@@ -10,7 +10,11 @@ import { join } from "node:path";
 import {
   DEFAULT_CLIENT_TIMEOUT_MS,
   defaultSocketDir,
+  embedUserId,
   ensurePrivateRunDir,
+  isPipePath,
+  probeSocket,
+  socketMayExist,
   pidPathFor,
   socketPathFor,
   type DaemonResponse,
@@ -30,10 +34,6 @@ const SHARED_DAEMON_PATH = join(homedir(), ".hivemind", "embed-deps", "embed-dae
 
 const log = (m: string) => _log("embed-client", m);
 
-function getUid(): string {
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  return uid !== undefined ? String(uid) : (process.env.USER ?? "default");
-}
 
 export interface ClientOptions {
   socketDir?: string;
@@ -62,7 +62,7 @@ export class EmbedClient {
   private helloVerified = false;
 
   constructor(opts: ClientOptions = {}) {
-    const uid = getUid();
+    const uid = embedUserId();
     const dir = opts.socketDir ?? defaultSocketDir();
     this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
@@ -166,7 +166,7 @@ export class EmbedClient {
   private async waitForDaemonReady(): Promise<void> {
     const deadline = Date.now() + this.spawnWaitMs;
     while (Date.now() < deadline) {
-      if (existsSync(this.socketPath)) return;
+      if (isPipePath(this.socketPath) ? await probeSocket(this.socketPath) : existsSync(this.socketPath)) return;
       await new Promise((r) => setTimeout(r, 50));
     }
   }
@@ -289,12 +289,14 @@ export class EmbedClient {
         pid = Number.parseInt(readFileSync(this.pidPath, "utf-8").trim(), 10);
       } catch { /* no pidfile */ }
     }
-    if (Number.isFinite(pid) && pid !== null && pid > 0 && existsSync(this.socketPath)) {
+    if (Number.isFinite(pid) && pid !== null && pid > 0 && socketMayExist(this.socketPath)) {
       try { process.kill(pid, "SIGTERM"); } catch { /* already dead */ }
     } else if (pid !== null) {
       log(`recycle: socket gone, skipping SIGTERM on possibly-stale pid ${pid}`);
     }
-    try { unlinkSync(this.socketPath); } catch { /* not present */ }
+    if (!isPipePath(this.socketPath)) {
+      try { unlinkSync(this.socketPath); } catch { /* not present */ }
+    }
     try { unlinkSync(this.pidPath); } catch { /* not present */ }
   }
 
@@ -418,7 +420,7 @@ export class EmbedClient {
     while (Date.now() < deadline) {
       await sleep(delay);
       delay = Math.min(delay * 1.5, 300);
-      if (!existsSync(this.socketPath)) continue;
+      if (!socketMayExist(this.socketPath)) continue;
       try {
         return await this.connectOnce();
       } catch {

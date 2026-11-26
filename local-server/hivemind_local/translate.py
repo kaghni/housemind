@@ -59,6 +59,15 @@ def _escape_raw_jsonb(match: re.Match) -> str:
     return "'" + match.group(1).replace("\\", "\\\\") + "'" + match.group(2)
 
 
+# `LIKE ... ESCAPE '\'`: the plugin writes the escape character as `'\'`
+# (one backslash, standard-conforming syntax). With standard_conforming_strings
+# off, which every other literal needs, that backslash escapes the closing
+# quote and the statement is a syntax error, so the memory shell's grep, find
+# and ls over /sessions and /summaries failed. Spell it `'\\'` (still one
+# backslash under that setting).
+_ESCAPE_BACKSLASH_RE = re.compile(r"(\bESCAPE\s*)'\\'(?!')", re.IGNORECASE)
+
+
 class Translated(NamedTuple):
     """A statement ready to run, or a directive the store answers itself."""
 
@@ -83,6 +92,8 @@ def translate(sql: str) -> Translated:
     # Only ever touches the tail of a CREATE TABLE, never a literal: the
     # regex is anchored to end-of-statement.
     sql = _USING_ENGINE_RE.sub("", stripped)
+    if "escape" in sql.lower():
+        sql = _ESCAPE_BACKSLASH_RE.sub(lambda m: m.group(1) + "'\\\\'", sql)
     if "jsonb" in sql.lower():
         sql = _LITERAL_RE.sub(_escape_raw_jsonb, sql)
     return Translated(sql=sql)

@@ -12,10 +12,11 @@ repository's git history.
 Changed:
   src/hooks/capture.ts               embed at most 4,000 characters of a transcript line
   src/embeddings/daemon.ts           serialise embeds, queries first; pidfile written without following symlinks
-  src/embeddings/protocol.ts         socket and pidfile in a private per-user directory
+  src/embeddings/protocol.ts         socket and pidfile in a private per-user directory; Windows named pipe
   src/embeddings/client.ts           same
   src/embeddings/standalone-embed-client.ts   same
-  src/cli/embeddings.ts              comment for the new socket directory
+  src/embeddings/self-heal.ts        directory junction on Windows
+  src/cli/embeddings.ts              Windows-safe daemon user id, pipe handling, npm call
   src/config.ts                      local default API URL; refuse non-local hosts
   src/notifications/index.ts         same check before the notification sources run
   src/notifications/sources/*.ts     local default API URL
@@ -30,4 +31,5 @@ Added:
   src/utils/api-url.ts
   local-server/                      the local Postgres backend
   harnesses/claude-code/bundle/      the built plugin, committed so it installs from git
+  .github/workflows/windows-e2e.yml
   NOTICE

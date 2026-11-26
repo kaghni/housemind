@@ -7,7 +7,8 @@ vi.mock("../../src/embeddings/nomic.js", () => ({
   NomicEmbedder: class { repo = "m"; dims = 3; async load() {} async embed() { return [0]; } },
 }));
 
-import { defaultSocketDir, ensurePrivateRunDir, pidPathFor, socketPathFor } from "../../src/embeddings/protocol.js";
+import { defaultSocketDir, embedUserId, ensurePrivateRunDir, isPipePath, pidPathFor, socketMayExist, socketPathFor } from "../../src/embeddings/protocol.js";
+import { sameLinkTarget } from "../../src/embeddings/self-heal.js";
 import { writePidFileNoFollow } from "../../src/embeddings/daemon.js";
 import { buildClaudeInvocation, permissionRulePath, scopedClaudeFlags } from "../../src/hooks/wiki-worker-spawn.js";
 
@@ -15,10 +16,27 @@ describe("embed daemon run dir", () => {
   let root: string;
   afterEach(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
-  it("defaults to a per-user dir, not /tmp", () => {
-    expect(defaultSocketDir()).toBe(join(homedir(), ".hivemind", "run"));
-    expect(socketPathFor(501)).toBe(join(homedir(), ".hivemind", "run") + "/hivemind-embed-501.sock");
-    expect(pidPathFor(501).startsWith("/tmp/")).toBe(false);
+  it.skipIf(process.platform === "win32")("defaults to a per-user dir in the home, not /tmp", () => {
+    const saved = process.env.HOME;
+    process.env.HOME = "/Users/someone";
+    try {
+      expect(defaultSocketDir()).toBe(join(homedir(), ".hivemind", "run"));
+      expect(socketPathFor(501)).toBe("/Users/someone/.hivemind/run/hivemind-embed-501.sock");
+      expect(pidPathFor(501)).toBe("/Users/someone/.hivemind/run/hivemind-embed-501.pid");
+    } finally {
+      process.env.HOME = saved;
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("falls back to a per-user /tmp dir when the home path is too long for a socket", () => {
+    const saved = process.env.HOME;
+    process.env.HOME = "/Users/" + "x".repeat(90);
+    try {
+      expect(defaultSocketDir()).toBe(`/tmp/hivemind-run-${process.getuid!()}`);
+    } finally {
+      process.env.HOME = saved;
+    }
+    expect(Buffer.byteLength(socketPathFor(process.getuid!()))).toBeLessThanOrEqual(104);
   });
 
   it.skipIf(process.platform === "win32")("creates the dir 0700 and tightens a loose one", () => {
@@ -108,5 +126,53 @@ describe("wiki summary claude call is scoped to its own files", () => {
     } finally {
       Object.defineProperty(process, "platform", saved);
     }
+  });
+});
+
+describe("Windows embed daemon transport", () => {
+  const saved = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const savedGetuid = process.getuid;
+  afterEach(() => {
+    Object.defineProperty(process, "platform", saved);
+    (process as any).getuid = savedGetuid;
+  });
+  function asWindows() {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    (process as any).getuid = undefined;
+  }
+
+  it("uses a named pipe per user and per run dir", () => {
+    asWindows();
+    const a = socketPathFor("jane", "C:\\Users\\jane\\.hivemind\\run");
+    const b = socketPathFor("jane", "C:\\Temp\\test-dir");
+    expect(a).toMatch(/^\\\\\.\\pipe\\hivemind-embed-jane-[0-9a-f]{12}$/);
+    expect(b).not.toBe(a);
+    expect(socketPathFor("jane", "C:\\Users\\jane\\.hivemind\\run")).toBe(a);
+    expect(isPipePath(a)).toBe(true);
+    // A pipe is not a file: existence is left to the connect attempt.
+    expect(socketMayExist(a)).toBe(true);
+  });
+
+  it("names the user without getuid or process.env", () => {
+    asWindows();
+    expect(embedUserId()).toMatch(/^[A-Za-z0-9_.-]+$/);
+    expect(embedUserId()).not.toBe("default");
+  });
+
+  it("keeps a Unix socket file on POSIX", () => {
+    expect(isPipePath(socketPathFor(501, "/x/run"))).toBe(false);
+    expect(socketMayExist("/definitely/not/here.sock")).toBe(false);
+  });
+
+  it("recognises a junction's read-back target as the same directory", () => {
+    asWindows();
+    expect(sameLinkTarget("\\\\?\\C:\\Users\\jane\\.hivemind\\embed-deps\\node_modules\\",
+      "C:\\Users\\Jane\\.hivemind\\embed-deps\\node_modules")).toBe(true);
+    expect(sameLinkTarget("C:\\other\\node_modules", "C:\\Users\\jane\\node_modules")).toBe(false);
+  });
+
+  it("does not loosen POSIX link comparison", () => {
+    expect(sameLinkTarget("/a/b/", "/a/b")).toBe(false);
+    expect(sameLinkTarget("/a/b", "/a/b")).toBe(true);
   });
 });

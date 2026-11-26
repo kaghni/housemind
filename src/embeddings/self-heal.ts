@@ -15,9 +15,9 @@
 // session under a new plugin version creates the symlink; every other
 // invocation is a cheap no-op.
 
-import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, symlinkSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export type SelfHealResult =
   | { kind: "linked"; target: string; link: string }
@@ -79,7 +79,7 @@ export function ensurePluginNodeModulesLink(opts: SelfHealOptions): SelfHealResu
     } catch (e: unknown) {
       return { kind: "error", detail: `readlink failed: ${e instanceof Error ? e.message : String(e)}` };
     }
-    if (existingTarget === target) {
+    if (sameLinkTarget(existingTarget, target)) {
       return { kind: "already-linked", target, link };
     }
     // Symlink to somewhere else — check whether the existing target
@@ -93,7 +93,9 @@ export function ensurePluginNodeModulesLink(opts: SelfHealOptions): SelfHealResu
       // Real directory at a different target → don't override the user's choice.
       return { kind: "linked-elsewhere", link, existingTarget };
     } catch {
-      try { rmSync(link); } catch { /* best-effort */ }
+      // A Windows junction is removed with rmdir, which never touches what
+      // it points at.
+      try { if (process.platform === "win32") rmdirSync(link); else rmSync(link); } catch { /* best-effort */ }
       // Fall through to atomic re-create. If that fails we return its
       // error rather than the stale-link-removed marker, since the link
       // is now genuinely absent.
@@ -112,6 +114,18 @@ export function ensurePluginNodeModulesLink(opts: SelfHealOptions): SelfHealResu
   return { kind: "plugin-owns-node-modules", link };
 }
 
+/**
+ * Does a link's stored target name `target`? A Windows junction reads back
+ * absolute, sometimes as `\\\\?\\C:\\...` with a trailing separator.
+ */
+export function sameLinkTarget(existing: string, target: string): boolean {
+  if (existing === target) return true;
+  if (process.platform !== "win32") return false;
+  const norm = (p: string) => resolve(p.replace(/^\\\\\?\\/, "")).replace(/[\\/]+$/, "");
+  const a = norm(existing), b = norm(target);
+  return a.toLowerCase() === b.toLowerCase();
+}
+
 function createSymlinkAtomic(target: string, link: string): SelfHealResult {
   try {
     const parent = dirname(link);
@@ -119,7 +133,9 @@ function createSymlinkAtomic(target: string, link: string): SelfHealResult {
     const tmp = `${link}.tmp.${process.pid}`;
     // If a stale tmp exists from a crashed prior run, remove it first.
     try { rmSync(tmp, { force: true }); } catch { /* best-effort */ }
-    symlinkSync(target, tmp);
+    // Windows: a directory junction needs no admin rights or Developer Mode,
+    // unlike a symlink. POSIX ignores the type argument.
+    symlinkSync(target, tmp, process.platform === "win32" ? "junction" : undefined);
     renameSync(tmp, link);
     return { kind: "linked", target, link };
   } catch (e: unknown) {

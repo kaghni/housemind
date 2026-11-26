@@ -29,7 +29,9 @@ import { join } from "node:path";
 import {
   DEFAULT_CLIENT_TIMEOUT_MS,
   defaultSocketDir,
+  embedUserId,
   ensurePrivateRunDir,
+  socketMayExist,
   pidPathFor,
   socketPathFor,
   type EmbedKind,
@@ -68,19 +70,6 @@ export interface StandaloneEmbedOptions {
   spawnWaitMs?: number;
 }
 
-function getUid(): string {
-  // Never read `process.env.USER` here — even guarded by a getuid check
-  // it lands in the openclaw bundle as a literal `process.env.X` access,
-  // which ClawHub's static scanner flags as `env-harvesting` (CRITICAL,
-  // CI-blocking) because the bundle also contains `fetch()` for the
-  // Deeplake HTTP API. On Linux/macOS `process.getuid` is always
-  // present, and on platforms without it ("default" as a sentinel is
-  // fine — the only requirement is that the daemon and every client
-  // agree on the socket path).
-  /* v8 ignore next 2 — `process.getuid` is always present on Linux/macOS test runners. */
-  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  return uid !== undefined ? String(uid) : "default";
-}
 
 function isPidAlive(pid: number): boolean {
   if (!Number.isFinite(pid) || pid <= 0) return false;
@@ -265,7 +254,7 @@ async function waitForSocket(socketPath: string, deadline: number, connectTimeou
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, delay));
     delay = Math.min(delay * 1.5, 300);
-    if (!existsSync(socketPath)) continue;
+    if (!socketMayExist(socketPath)) continue;
     try {
       return await connectOnce(socketPath, connectTimeoutMs);
     } catch {
@@ -304,7 +293,7 @@ export async function tryEmbedStandalone(
   const requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
   const spawnWaitMs = opts.spawnWaitMs ?? 5000;
 
-  const uid = getUid();
+  const uid = embedUserId();
   const socketPath = socketPathFor(uid, socketDir);
   const pidPath = pidPathFor(uid, socketDir);
 

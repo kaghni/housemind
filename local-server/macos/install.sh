@@ -8,7 +8,9 @@
 #   3. generate the server's bearer token (~/.housemind/server.json, 0600) and
 #      point the plugin at the server with it (merges into
 #      ~/.deeplake/credentials.json, keeping every other key)
-#   4. write ~/Library/LaunchAgents/io.housemind.local.plist from the template
+#   4. install the embedding runtime into ~/.hivemind/embed-deps and turn
+#      semantic recall on (skip with HOUSEMIND_SKIP_EMBEDDINGS=1)
+#   5. write ~/Library/LaunchAgents/io.housemind.local.plist from the template
 #      and start it with launchd
 #
 # Re-running is safe: every step is idempotent.
@@ -72,13 +74,27 @@ psql -q -v ON_ERROR_STOP=1 -U "$ROLE" -f "$SERVER_DIR/schema/bootstrap.sql" "$DB
 echo "==> server token, and pointing the plugin at http://127.0.0.1:$PORT"
 "$PYTHON" "$SERVER_DIR/scripts/configure_plugin.py" --api-url "http://127.0.0.1:$PORT"
 
-echo "==> launchd agent $LABEL on port $PORT"
-mkdir -p "$HOME/Library/LaunchAgents"
-render_plist > "$PLIST.tmp"
-plutil -lint "$PLIST.tmp" >/dev/null
-mv "$PLIST.tmp" "$PLIST"
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "==> embedding runtime (semantic recall)"
+if [[ "${HOUSEMIND_SKIP_EMBEDDINGS:-}" == "1" ]]; then
+  echo "skipped (HOUSEMIND_SKIP_EMBEDDINGS=1); recall will not inject context until it is installed"
+else
+  "$PYTHON" "$SERVER_DIR/scripts/install_embed_deps.py"
+fi
+
+if [[ "${HOUSEMIND_NO_LAUNCHD:-}" == "1" ]]; then
+  # CI: no login session to own a launchd agent; run for this job only.
+  echo "==> starting the server in the background (HOUSEMIND_NO_LAUNCHD=1)"
+  (cd "$SERVER_DIR" && HIVEMIND_LOCAL_PORT="$PORT" HIVEMIND_LOCAL_DSN="dbname=$DB user=$ROLE" \
+    nohup "$PYTHON" -m hivemind_local.server >>"$LOG" 2>&1 &)
+else
+  echo "==> launchd agent $LABEL on port $PORT"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  render_plist > "$PLIST.tmp"
+  plutil -lint "$PLIST.tmp" >/dev/null
+  mv "$PLIST.tmp" "$PLIST"
+  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+fi
 
 echo "==> waiting for the server"
 # A 401 still proves the server is up; this probe deliberately sends no token
