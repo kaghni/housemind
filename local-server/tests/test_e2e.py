@@ -11,11 +11,13 @@ HIVEMIND_LOCAL_TEST_DSN). It never touches the database your plugin uses
 unless you point it there yourself.
 """
 
+import http.client
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -30,6 +32,7 @@ DSN = os.environ.get("HIVEMIND_LOCAL_TEST_DSN", "dbname=housemind_test")
 # A dedicated workspace so a run can never touch real memory data, and so the
 # suite starts from a known-clean schema every time.
 WS = "hivemind_local_test"
+TOKEN = "test-token-" + "x" * 32
 
 
 def _free_port() -> int:
@@ -48,8 +51,12 @@ class ServerTest(unittest.TestCase):
             check=True, capture_output=True,
         )
         cls.port = _free_port()
+        cls._cfgdir = tempfile.TemporaryDirectory()
+        cfg = Path(cls._cfgdir.name) / "server.json"
+        cfg.write_text(json.dumps({"token": TOKEN}), encoding="utf-8")
         env = {**os.environ, "HIVEMIND_LOCAL_DSN": DSN,
-               "HIVEMIND_LOCAL_PORT": str(cls.port)}
+               "HIVEMIND_LOCAL_PORT": str(cls.port),
+               "HOUSEMIND_SERVER_CONFIG": str(cfg)}
         # Spawn the real process: in-process calls would not exercise the
         # HTTP envelope, the JSON coercion, or per-connection search_path.
         cls.proc = subprocess.Popen(
@@ -71,6 +78,7 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.proc.terminate()
         cls.proc.wait(timeout=10)
+        cls._cfgdir.cleanup()
         subprocess.run(
             ["psql", "-q", "-c", f'DROP SCHEMA IF EXISTS "{WS}" CASCADE', DSN],
             check=False, capture_output=True,
@@ -81,7 +89,7 @@ class ServerTest(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/workspaces/{WS}/tables/query",
             data=json.dumps({"query": sql}).encode(),
             headers={"Content-Type": "application/json",
-                     "Authorization": "Bearer dummy"},
+                     "Authorization": f"Bearer {TOKEN}"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -90,8 +98,11 @@ class ServerTest(unittest.TestCase):
         return [dict(zip(body["columns"], row)) for row in body.get("rows", [])]
 
     def list_tables(self):
-        url = f"http://127.0.0.1:{self.port}/workspaces/{WS}/tables"
-        with urllib.request.urlopen(url, timeout=15) as resp:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/workspaces/{WS}/tables",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
             return [t["table_name"] for t in json.loads(resp.read())["tables"]]
 
     def test_01_create_then_introspect_then_heal(self):
@@ -309,7 +320,7 @@ class ServerTest(unittest.TestCase):
             "    sql=\"INSERT INTO \\\"memory\\\" (id, path, content) VALUES ('%s-%d','/c/%s-%d.md','x')\" % (tag,i,tag,i)\n"
             f"    req=urllib.request.Request('http://127.0.0.1:{self.port}/workspaces/{WS}/tables/query',"
             "        data=json.dumps({'query':sql}).encode(),"
-            "        headers={'Content-Type':'application/json'},method='POST')\n"
+            f"        headers={{'Content-Type':'application/json','Authorization':'Bearer {TOKEN}'}},method='POST')\n"
             "    urllib.request.urlopen(req,timeout=30).read()\n"
         )
         procs = [subprocess.Popen([sys.executable, "-c", script, tag])
@@ -319,6 +330,94 @@ class ServerTest(unittest.TestCase):
 
         rows = self.query("SELECT COUNT(*) AS n FROM \"memory\" WHERE path LIKE '/c/%'")
         self.assertEqual(rows[0]["n"], 60, "every concurrent insert must be durable")
+
+
+class RequestGuardTest(unittest.TestCase):
+    """Every route refuses what a browser or a rebinding attack could send.
+
+    The plugin (Node fetch) sends Host 127.0.0.1:<port>, no Origin, a bearer
+    token and Content-Type application/json; anything else is refused before
+    any SQL runs.
+    """
+
+    # Same real server subprocess as ServerTest, without its storage tests.
+    @classmethod
+    def setUpClass(cls):
+        ServerTest.setUpClass.__func__(cls)
+        cls.probe_table = "guard_probe"
+
+    @classmethod
+    def tearDownClass(cls):
+        ServerTest.tearDownClass.__func__(cls)
+
+    list_tables = ServerTest.list_tables
+
+    def raw(self, method, path, headers, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        # skip_host so the test controls the Host header exactly.
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        data = body.encode() if body is not None else b""
+        if body is not None:
+            conn.putheader("Content-Length", str(len(data)))
+        conn.endheaders()
+        if body is not None:
+            conn.send(data)
+        resp = conn.getresponse()
+        status = resp.status
+        resp.read()
+        conn.close()
+        return status
+
+    def good_headers(self, **overrides):
+        h = {"Host": f"127.0.0.1:{self.port}",
+             "Authorization": f"Bearer {TOKEN}",
+             "Content-Type": "application/json"}
+        h.update(overrides)
+        return {k: v for k, v in h.items() if v is not None}
+
+    def post(self, headers, sql="SELECT 1 AS one"):
+        return self.raw("POST", f"/workspaces/{WS}/tables/query", headers,
+                        json.dumps({"query": sql}))
+
+    def get(self, headers):
+        return self.raw("GET", f"/workspaces/{WS}/tables", headers)
+
+    def test_accepts_the_plugins_request_shape(self):
+        self.assertEqual(self.post(self.good_headers()), 200)
+        self.assertEqual(self.post(self.good_headers(Host=f"localhost:{self.port}")), 200)
+        self.assertEqual(self.post(self.good_headers(
+            **{"Content-Type": "application/json; charset=utf-8"})), 200)
+        self.assertEqual(self.get(self.good_headers(**{"Content-Type": None})), 200)
+
+    def test_wrong_host_is_refused(self):
+        for host in ("evil.example:%d" % self.port, "127.0.0.1", "127.0.0.1:1", ""):
+            self.assertEqual(self.post(self.good_headers(Host=host)), 403, host)
+            self.assertEqual(self.get(self.good_headers(Host=host)), 403, host)
+
+    def test_origin_or_cross_site_fetch_is_refused(self):
+        for extra in ({"Origin": "https://evil.example"},
+                      {"Origin": "null"},
+                      {"Origin": f"http://127.0.0.1:{self.port}"},
+                      {"Sec-Fetch-Site": "cross-site"},
+                      {"Sec-Fetch-Site": "same-site"}):
+            self.assertEqual(self.post(self.good_headers(**extra)), 403, extra)
+            self.assertEqual(self.get(self.good_headers(**extra)), 403, extra)
+        # A navigation the user typed sends Sec-Fetch-Site: none; still needs the token.
+        self.assertEqual(self.get(self.good_headers(**{"Sec-Fetch-Site": "none"})), 200)
+
+    def test_missing_or_wrong_token_is_refused(self):
+        for auth in (None, "Bearer", "Bearer wrong", f"Basic {TOKEN}", f"Bearer {TOKEN}x"):
+            self.assertEqual(self.post(self.good_headers(Authorization=auth)), 401, auth)
+            self.assertEqual(self.get(self.good_headers(Authorization=auth)), 401, auth)
+
+    def test_text_plain_body_is_refused_and_runs_no_sql(self):
+        # The no-preflight browser POST: text/plain carrying a JSON body.
+        sql = f'CREATE TABLE "{self.probe_table}" (a TEXT)'
+        for ctype in ("text/plain", "application/x-www-form-urlencoded", None):
+            self.assertEqual(self.post(self.good_headers(**{"Content-Type": ctype}), sql), 415, ctype)
+        self.assertNotIn(self.probe_table, self.list_tables())
 
 
 if __name__ == "__main__":

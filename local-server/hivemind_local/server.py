@@ -4,12 +4,26 @@
     GET  /workspaces/{ws}/tables         -> {"tables": [{"table_name": ...}]}
     GET  /orgs                           -> [{"id", "name"}]   (used only by login)
 
-Bearer tokens are accepted and ignored: this binds to loopback and serves a
-single user. Run with `python3 -m hivemind_local.server`.
+Every request must pass `_reject_reason()` first. Binding to loopback is not
+enough on its own: any web page the user opens can send a no-preflight POST to
+127.0.0.1, and DNS rebinding can make one look same-origin. So the server
+requires, on every route:
+
+- a Host header naming this server exactly (127.0.0.1:<port> or
+  localhost:<port>), which defeats DNS rebinding;
+- no Origin header and no cross-site Sec-Fetch-Site, which no browser request
+  can omit and the plugin (Node fetch) never sends;
+- `Authorization: Bearer <token>` matching the token in the server config file
+  (see `load_token()`), compared in constant time;
+- for POST, `Content-Type: application/json`, which a browser cannot send
+  cross-origin without a CORS preflight this server never answers.
+
+Run with `python3 -m hivemind_local.server`.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -19,6 +33,7 @@ import time
 from datetime import date, datetime
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from uuid import UUID
 
 from .store import Store
@@ -30,6 +45,29 @@ _QUERY_ROUTE = re.compile(r"^/workspaces/(?P<ws>[^/]+)/tables/query$")
 _TABLES_ROUTE = re.compile(r"^/workspaces/(?P<ws>[^/]+)/tables$")
 
 STORE = Store()
+
+# Set by main() before the server accepts connections.
+PORT: int = DEFAULT_PORT
+TOKEN: str = ""
+
+
+def server_config_path() -> Path:
+    """The file holding the server's bearer token (written by setup, mode 0600)."""
+    override = os.environ.get("HOUSEMIND_SERVER_CONFIG")
+    if override:
+        return Path(override)
+    return Path.home() / ".housemind" / "server.json"
+
+
+def load_token(path: Path) -> str:
+    """Read the bearer token; refuse to run without one (fail closed)."""
+    try:
+        token = json.loads(path.read_text(encoding="utf-8")).get("token")
+    except (OSError, ValueError, AttributeError) as exc:
+        raise SystemExit(f"cannot read the server token from {path}: {exc}. Run the setup script.")
+    if not isinstance(token, str) or len(token) < 16:
+        raise SystemExit(f"{path} has no usable \"token\". Run the setup script.")
+    return token
 
 
 def _json_safe(value: object) -> object:
@@ -62,7 +100,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reject_reason(self, require_json: bool) -> tuple[int, str] | None:
+        """Why this request must be refused, or None when it may proceed."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
+            return 403, "bad host"
+        if self.headers.get("Origin") is not None:
+            return 403, "cross-origin requests are refused"
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        if fetch_site is not None and fetch_site.strip().lower() != "none":
+            return 403, "cross-site requests are refused"
+        auth = self.headers.get("Authorization") or ""
+        scheme, _, presented = auth.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(
+            presented.strip().encode("utf-8"), TOKEN.encode("utf-8")
+        ):
+            return 401, "missing or wrong bearer token"
+        if require_json:
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                return 415, "Content-Type must be application/json"
+        return None
+
+    def _refused(self, require_json: bool) -> bool:
+        reason = self._reject_reason(require_json)
+        if reason is None:
+            return False
+        status, message = reason
+        self.log_message("refused %s %s: %s", self.command, self.path, message)
+        # The body was never read; close rather than leave it in the stream.
+        self.close_connection = True
+        self._send(status, {"error": message})
+        return True
+
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if self._refused(require_json=False):
+            return
         tables = _TABLES_ROUTE.match(self.path)
         if tables:
             names = STORE.list_tables(tables.group("ws"))
@@ -74,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if self._refused(require_json=True):
+            return
         query = _QUERY_ROUTE.match(self.path)
         if not query:
             self._send(404, {"error": "not found"})
@@ -122,7 +197,10 @@ def _stats_refresher(interval_seconds: float) -> None:
 
 
 def main() -> None:
+    global PORT, TOKEN
     port = int(os.environ.get("HIVEMIND_LOCAL_PORT", DEFAULT_PORT))
+    PORT = port
+    TOKEN = load_token(server_config_path())
     interval = float(os.environ.get("HIVEMIND_LOCAL_STATS_INTERVAL", 600))
     threading.Thread(
         target=_stats_refresher, args=(interval,), daemon=True

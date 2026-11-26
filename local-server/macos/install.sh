@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Install the Housemind local server on macOS:
 #   1. create the Python venv and install psycopg
-#   2. create the Postgres database (if missing) and load schema/bootstrap.sql
-#   3. write ~/Library/LaunchAgents/io.housemind.local.plist from the template
+#   2. create a dedicated non-superuser Postgres role and a database it owns
+#      (if missing), and load schema/bootstrap.sql as that role. The server
+#      connects as this role, so even a request that got past its guards
+#      cannot use superuser features such as COPY ... TO PROGRAM.
+#   3. generate the server's bearer token (~/.housemind/server.json, 0600) and
+#      point the plugin at the server with it (merges into
+#      ~/.deeplake/credentials.json, keeping every other key)
+#   4. write ~/Library/LaunchAgents/io.housemind.local.plist from the template
 #      and start it with launchd
-#   4. point the plugin at the server (merges into ~/.deeplake/credentials.json)
 #
 # Re-running is safe: every step is idempotent.
 #
@@ -15,6 +20,7 @@ set -euo pipefail
 
 SERVER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DB="${HOUSEMIND_DB:-housemind}"
+ROLE="${HOUSEMIND_DB_ROLE:-housemind}"
 PORT="${HOUSEMIND_PORT:-8787}"
 LABEL="io.housemind.local"
 PYTHON="$SERVER_DIR/.venv/bin/python"
@@ -28,7 +34,7 @@ render_plist() {
   sed -e "s|@@PYTHON@@|$PYTHON|g" \
       -e "s|@@SERVER_DIR@@|$SERVER_DIR|g" \
       -e "s|@@PORT@@|$PORT|g" \
-      -e "s|@@DSN@@|dbname=$DB|g" \
+      -e "s|@@DSN@@|dbname=$DB user=$ROLE|g" \
       -e "s|@@PATH@@|$PG_PATH:/usr/bin:/bin|g" \
       -e "s|@@LOG@@|$LOG|g" \
       "$SERVER_DIR/macos/$LABEL.plist.template"
@@ -45,11 +51,26 @@ echo "==> venv"
 [[ -x "$PYTHON" ]] || python3 -m venv "$SERVER_DIR/.venv"
 "$PYTHON" -m pip install --quiet -r "$SERVER_DIR/requirements.txt"
 
-echo "==> database $DB"
-if ! psql -lqt | cut -d'|' -f1 | tr -d ' ' | grep -qx "$DB"; then
-  createdb "$DB"
+echo "==> role $ROLE and database $DB"
+# Run as the Postgres superuser Homebrew created for you (your login name).
+if [[ "$(psql -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$ROLE'")" != "1" ]]; then
+  psql -q -v ON_ERROR_STOP=1 -d postgres -c \
+    "CREATE ROLE \"$ROLE\" LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS"
 fi
-psql -q -v ON_ERROR_STOP=1 -f "$SERVER_DIR/schema/bootstrap.sql" "$DB"
+if [[ "$(psql -d postgres -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = '$ROLE'")" != "f" ]]; then
+  echo "role $ROLE is a superuser; pick another HOUSEMIND_DB_ROLE" >&2; exit 1
+fi
+if [[ "$(psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB'")" != "1" ]]; then
+  createdb -O "$ROLE" "$DB"
+  psql -q -v ON_ERROR_STOP=1 -d postgres -c "REVOKE ALL ON DATABASE \"$DB\" FROM PUBLIC"
+fi
+if [[ "$(psql -d postgres -tAc "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$DB'")" != "$ROLE" ]]; then
+  echo "database $DB exists but is not owned by $ROLE; pick another HOUSEMIND_DB" >&2; exit 1
+fi
+psql -q -v ON_ERROR_STOP=1 -U "$ROLE" -f "$SERVER_DIR/schema/bootstrap.sql" "$DB"
+
+echo "==> server token, and pointing the plugin at http://127.0.0.1:$PORT"
+"$PYTHON" "$SERVER_DIR/scripts/configure_plugin.py" --api-url "http://127.0.0.1:$PORT"
 
 echo "==> launchd agent $LABEL on port $PORT"
 mkdir -p "$HOME/Library/LaunchAgents"
@@ -60,15 +81,13 @@ launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 echo "==> waiting for the server"
+# A 401 still proves the server is up; this probe deliberately sends no token
+# so the token never appears in a process list.
 for _ in $(seq 1 50); do
-  if curl -fsS "http://127.0.0.1:$PORT/workspaces/default/tables" >/dev/null 2>&1; then
-    break
-  fi
+  code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/workspaces/default/tables" || true)"
+  [[ "$code" == "401" ]] && break
   sleep 0.2
 done
-curl -fsS "http://127.0.0.1:$PORT/workspaces/default/tables" >/dev/null || { echo "server did not answer; see $LOG" >&2; exit 1; }
-
-echo "==> pointing the plugin at http://127.0.0.1:$PORT"
-"$PYTHON" "$SERVER_DIR/scripts/configure_plugin.py" --api-url "http://127.0.0.1:$PORT"
+[[ "$code" == "401" ]] || { echo "server did not answer (got '$code'); see $LOG" >&2; exit 1; }
 
 echo "Done. Start a new Claude Code session; memory lands in database '$DB'."

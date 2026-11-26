@@ -4,10 +4,15 @@
 
 .DESCRIPTION
   1. Creates the Python venv and installs psycopg.
-  2. Creates the Postgres database (if missing) and loads schema\bootstrap.sql.
-  3. Registers a Task Scheduler task that starts the server at logon, and starts it now.
-  4. Points the plugin at the server: merges apiUrl (and autoupdate=false) into
-     %USERPROFILE%\.deeplake\credentials.json without dropping other keys.
+  2. Creates a dedicated non-superuser Postgres role (NOSUPERUSER NOCREATEROLE
+     NOCREATEDB) with a random password and a database it owns, and loads
+     schema\bootstrap.sql as that role. The server connects as this role, so it
+     cannot use superuser features such as COPY ... TO PROGRAM.
+  3. Generates the server's bearer token (%USERPROFILE%\.housemind\server.json)
+     and points the plugin at the server with it: merges apiUrl, token and
+     autoupdate=false into %USERPROFILE%\.deeplake\credentials.json without
+     dropping other keys.
+  4. Registers a Task Scheduler task that starts the server at logon, and starts it now.
 
   Re-running is safe. Needs PostgreSQL from the EDB installer
   (https://www.postgresql.org/download/windows/) and Python 3.10+ (python.org or
@@ -23,6 +28,7 @@ param(
   [string]$Database = "housemind",
   [int]$Port = 8787,
   [string]$PgUser = "postgres",
+  [string]$Role = "housemind",
   [string]$PgHost = "127.0.0.1",
   [int]$PgPort = 5432
 )
@@ -85,18 +91,47 @@ if (-not (Test-Path $VenvPython)) {
 & $VenvPython -m pip install --quiet -r (Join-Path $ServerDir "requirements.txt")
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
-Write-Host "==> database $Database"
-$Exists = & $Psql @PgArgs -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$Database'"
-if ($LASTEXITCODE -ne 0) { throw "cannot connect to Postgres as $PgUser@${PgHost}:$PgPort" }
-if ("$Exists".Trim() -ne "1") {
-  & $Createdb @PgArgs $Database
-  if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
+Write-Host "==> role $Role and database $Database"
+function Invoke-Admin([string]$Sql) {
+  $out = & $Psql @PgArgs -d postgres -tAc $Sql
+  if ($LASTEXITCODE -ne 0) { throw "psql as $PgUser failed: $Sql" }
+  return "$out".Trim()
 }
-& $Psql @PgArgs -q -v ON_ERROR_STOP=1 -f (Join-Path $ServerDir "schema\bootstrap.sql") $Database
+$RolePrefix = "${PgHost}:${PgPort}:*:${Role}:"
+if ((Invoke-Admin "SELECT 1 FROM pg_roles WHERE rolname = '$Role'") -ne "1") {
+  # Alphanumeric only, so it needs no quoting in SQL or escaping in pgpass.
+  $Bytes = New-Object byte[] 24
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($Bytes)
+  $RolePassword = ([Convert]::ToBase64String($Bytes) -replace '[^A-Za-z0-9]', '')
+  Invoke-Admin "CREATE ROLE `"$Role`" LOGIN PASSWORD '$RolePassword' NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS" | Out-Null
+  # Drop any stale entry for this role, then record the new password.
+  if (Test-Path $PgPass) {
+    (Get-Content $PgPass) | Where-Object { -not $_.StartsWith($RolePrefix) } | Set-Content $PgPass -Encoding ASCII
+  }
+  Add-Content -Path $PgPass -Value "$RolePrefix$RolePassword" -Encoding ASCII
+} elseif (-not ((Test-Path $PgPass) -and (Select-String -Path $PgPass -SimpleMatch $RolePrefix -Quiet))) {
+  throw "role $Role exists but $PgPass has no password for it; add a line '$RolePrefix<password>'"
+}
+if ((Invoke-Admin "SELECT rolsuper FROM pg_roles WHERE rolname = '$Role'") -ne "f") {
+  throw "role $Role is a superuser; pass -Role with another name"
+}
+if ((Invoke-Admin "SELECT 1 FROM pg_database WHERE datname = '$Database'") -ne "1") {
+  & $Createdb @PgArgs -O $Role $Database
+  if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
+  Invoke-Admin "REVOKE ALL ON DATABASE `"$Database`" FROM PUBLIC" | Out-Null
+}
+if ((Invoke-Admin "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '$Database'") -ne $Role) {
+  throw "database $Database exists but is not owned by $Role; pass -Database with another name"
+}
+& $Psql -h $PgHost -p "$PgPort" -U $Role -q -v ON_ERROR_STOP=1 -f (Join-Path $ServerDir "schema\bootstrap.sql") $Database
 if ($LASTEXITCODE -ne 0) { throw "bootstrap.sql failed" }
 
+Write-Host "==> server token, and pointing the plugin at http://127.0.0.1:$Port"
+& $VenvPython (Join-Path $ServerDir "scripts\configure_plugin.py") --api-url "http://127.0.0.1:$Port"
+if ($LASTEXITCODE -ne 0) { throw "configure_plugin.py failed" }
+
 Write-Host "==> scheduled task '$TaskName' on port $Port"
-$Dsn = "dbname=$Database user=$PgUser host=$PgHost port=$PgPort"
+$Dsn = "dbname=$Database user=$Role host=$PgHost port=$PgPort"
 $RunServer = Join-Path $ServerDir "windows\run_server.py"
 $Arguments = "`"$RunServer`" --dsn `"$Dsn`" --port $Port --log `"$Log`""
 $Action = New-ScheduledTaskAction -Execute $VenvPythonw -Argument $Arguments -WorkingDirectory $ServerDir
@@ -110,15 +145,19 @@ Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 Start-ScheduledTask -TaskName $TaskName
 
 Write-Host "==> waiting for the server"
+# No token is sent, so a 401 is the proof the server is up.
 $Url = "http://127.0.0.1:$Port/workspaces/default/tables"
 $Up = $false
 for ($i = 0; $i -lt 50; $i++) {
-  try { Invoke-RestMethod -Uri $Url -TimeoutSec 2 | Out-Null; $Up = $true; break } catch { Start-Sleep -Milliseconds 200 }
+  try {
+    Invoke-WebRequest -Uri $Url -TimeoutSec 2 -UseBasicParsing | Out-Null
+  } catch {
+    $code = $null
+    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+    if ($code -eq 401) { $Up = $true; break }
+    Start-Sleep -Milliseconds 200
+  }
 }
 if (-not $Up) { throw "server did not answer on port $Port; see $Log" }
-
-Write-Host "==> pointing the plugin at http://127.0.0.1:$Port"
-& $VenvPython (Join-Path $ServerDir "scripts\configure_plugin.py") --api-url "http://127.0.0.1:$Port"
-if ($LASTEXITCODE -ne 0) { throw "configure_plugin.py failed" }
 
 Write-Host "Done. Start a new Claude Code session; memory lands in database '$Database'."
