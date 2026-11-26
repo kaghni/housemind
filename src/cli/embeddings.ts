@@ -260,7 +260,7 @@ export function disableEmbeddings(): void {
  */
 export function killEmbedDaemon(socketDir?: string): void {
   const uid = typeof process.getuid === "function" ? process.getuid() : userInfo().uid;
-  // socketDir override is for tests only — production always lives in /tmp
+  // socketDir override is for tests only — production lives in ~/.hivemind/run
   // (the protocol default). Tests pass mkdtemp dirs so they don't collide
   // with any real daemon for the same uid on the same machine.
   const pidPath = pidPathFor(String(uid), socketDir);

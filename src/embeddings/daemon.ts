@@ -5,11 +5,13 @@
 // so it doesn't sit around consuming ~200 MB of RAM forever.
 
 import { createServer, type Server, type Socket } from "node:net";
-import { unlinkSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
+import { unlinkSync, existsSync, chmodSync, lstatSync, openSync, writeSync, closeSync, constants as fsConstants } from "node:fs";
 import { NomicEmbedder } from "./nomic.js";
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   PROTOCOL_VERSION,
+  defaultSocketDir,
+  ensurePrivateRunDir,
   pidPathFor,
   socketPathFor,
   type DaemonRequest,
@@ -26,6 +28,21 @@ const log = (m: string) => _log("embed-daemon", m);
 function getUid(): string {
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   return uid !== undefined ? String(uid) : (process.env.USER ?? "default");
+}
+
+/**
+ * Write the pidfile without following a symlink planted at its path: drop a
+ * symlink if one is there, then open with O_NOFOLLOW (where the platform has
+ * it) so the write cannot land anywhere but this file.
+ */
+export function writePidFileNoFollow(pidPath: string, pid: number): void {
+  try {
+    if (lstatSync(pidPath).isSymbolicLink()) unlinkSync(pidPath);
+  } catch { /* absent */ }
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC
+    | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(pidPath, flags, 0o600);
+  try { writeSync(fd, String(pid)); } finally { closeSync(fd); }
 }
 
 export interface DaemonOptions {
@@ -46,10 +63,12 @@ export class EmbedDaemon {
   private idleTimeoutMs: number;
   private idleTimer: NodeJS.Timeout | null = null;
   private daemonPath: string;
+  private socketDir: string;
 
   constructor(opts: DaemonOptions = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
@@ -58,11 +77,13 @@ export class EmbedDaemon {
   }
 
   async start(): Promise<void> {
-    mkdirSync(this.socketPath.replace(/\/[^/]+$/, ""), { recursive: true });
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      throw new Error(`refusing to use ${this.socketDir}: not a private directory owned by this user`);
+    }
     // Overwrite pidfile FIRST — the client wrote its own (transient) pid as a
     // placeholder during spawn to avoid a race; now that the daemon is live,
     // replace it with ours so subsequent clients see the long-lived pid.
-    writeFileSync(this.pidPath, String(process.pid), { mode: 0o600 });
+    writePidFileNoFollow(this.pidPath, process.pid);
     if (existsSync(this.socketPath)) {
       // Stale from a previous crash. unlink so bind() can succeed.
       try { unlinkSync(this.socketPath); } catch { /* best-effort */ }

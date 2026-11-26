@@ -1,6 +1,10 @@
 // Shared types for the embedding daemon <-> client IPC.
 // Newline-delimited JSON over Unix socket.
 
+import { lstatSync, mkdirSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 export type EmbedKind = "document" | "query";
 
 export interface EmbedRequest {
@@ -56,7 +60,34 @@ export type DaemonResponse = EmbedResponse | PingResponse | HelloResponse;
 // way. Used by the client's handshake mismatch check.
 export const PROTOCOL_VERSION = 1;
 
-export const DEFAULT_SOCKET_DIR = "/tmp";
+/**
+ * Housemind: the socket and pidfile live in a per-user directory (mode 0700),
+ * not the world-writable /tmp, where another local user could pre-create the
+ * pidfile as a symlink (the daemon wrote through it) or bind the socket name
+ * first and receive every transcript sent for embedding.
+ */
+export function defaultSocketDir(): string {
+  return join(homedir(), ".hivemind", "run");
+}
+
+/**
+ * Create `dir` (0700) if needed and confirm it is a real directory owned by
+ * this user and closed to everyone else. Returns false when it is not safe to
+ * use; callers then skip embedding (the column stays NULL) rather than talk
+ * over an untrusted path.
+ */
+export function ensurePrivateRunDir(dir: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+    return true;
+  } catch {
+    return false;
+  }
+}
 export const DEFAULT_MODEL_REPO = "nomic-ai/nomic-embed-text-v1.5";
 export const DEFAULT_DTYPE = "q8";
 export const DEFAULT_DIMS = 768;
@@ -69,10 +100,10 @@ export const DEFAULT_CLIENT_TIMEOUT_MS = 2000;
 export const DOC_PREFIX = "search_document: ";
 export const QUERY_PREFIX = "search_query: ";
 
-export function socketPathFor(uid: number | string, dir = DEFAULT_SOCKET_DIR): string {
+export function socketPathFor(uid: number | string, dir = defaultSocketDir()): string {
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
 
-export function pidPathFor(uid: number | string, dir = DEFAULT_SOCKET_DIR): string {
+export function pidPathFor(uid: number | string, dir = defaultSocketDir()): string {
   return `${dir}/hivemind-embed-${uid}.pid`;
 }

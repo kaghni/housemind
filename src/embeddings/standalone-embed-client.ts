@@ -28,6 +28,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_CLIENT_TIMEOUT_MS,
+  defaultSocketDir,
+  ensurePrivateRunDir,
   pidPathFor,
   socketPathFor,
   type EmbedKind,
@@ -296,7 +298,8 @@ export async function tryEmbedStandalone(
   kind: EmbedKind,
   opts: StandaloneEmbedOptions = {},
 ): Promise<number[] | null> {
-  const socketDir = opts.socketDir ?? "/tmp";
+  const socketDir = opts.socketDir ?? defaultSocketDir();
+  if (!ensurePrivateRunDir(socketDir)) return null;
   const daemonEntry = opts.daemonEntry ?? SHARED_DAEMON_PATH;
   const requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
   const spawnWaitMs = opts.spawnWaitMs ?? 5000;

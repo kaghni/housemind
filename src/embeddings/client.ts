@@ -9,6 +9,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_CLIENT_TIMEOUT_MS,
+  defaultSocketDir,
+  ensurePrivateRunDir,
   pidPathFor,
   socketPathFor,
   type DaemonResponse,
@@ -51,6 +53,7 @@ let _recycledStuckDaemon = false;
 export class EmbedClient {
   private socketPath: string;
   private pidPath: string;
+  private socketDir: string;
   private timeoutMs: number;
   private daemonEntry: string | undefined;
   private autoSpawn: boolean;
@@ -60,7 +63,8 @@ export class EmbedClient {
 
   constructor(opts: ClientOptions = {}) {
     const uid = getUid();
-    const dir = opts.socketDir ?? "/tmp";
+    const dir = opts.socketDir ?? defaultSocketDir();
+    this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
     this.pidPath = pidPathFor(uid, dir);
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
@@ -342,6 +346,10 @@ export class EmbedClient {
     // the window where another worker could see an empty pidfile and interpret
     // it as "stale". The daemon itself overwrites the file with its own PID
     // during startup (see daemon.ts start()).
+    if (!ensurePrivateRunDir(this.socketDir)) {
+      log(`refusing to spawn: ${this.socketDir} is not a private directory owned by this user`);
+      return;
+    }
     let fd: number;
     try {
       fd = openSync(this.pidPath, "wx", 0o600);
