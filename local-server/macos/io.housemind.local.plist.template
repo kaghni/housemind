@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template. install.sh fills in the @@...@@ placeholders with your own paths
+  and writes the result to ~/Library/LaunchAgents/io.housemind.local.plist.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.housemind.local</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>@@PYTHON@@</string>
+        <string>-m</string>
+        <string>hivemind_local.server</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>@@SERVER_DIR@@</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HIVEMIND_LOCAL_PORT</key>
+        <string>@@PORT@@</string>
+        <key>HIVEMIND_LOCAL_DSN</key>
+        <string>@@DSN@@</string>
+        <key>PATH</key>
+        <string>@@PATH@@</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- The plugin errors on every session if this is down, so always restart. -->
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>@@LOG@@</string>
+    <key>StandardErrorPath</key>
+    <string>@@LOG@@</string>
+</dict>
+</plist>
