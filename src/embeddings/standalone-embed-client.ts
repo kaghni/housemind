@@ -32,6 +32,7 @@ import {
   embedUserId,
   ensurePrivateRunDir,
   socketMayExist,
+  socketUsable,
   pidPathFor,
   socketPathFor,
   type EmbedKind,
@@ -108,8 +109,12 @@ function readPidFile(path: string): number | "empty" | null {
   return pid;
 }
 
-function connectOnce(socketPath: string, timeoutMs: number): Promise<Socket> {
+function connectOnce(socketPath: string, timeoutMs: number, socketDir: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
+    if (!socketUsable(socketPath, socketDir)) {
+      reject(new Error("run dir is not private"));
+      return;
+    }
     const sock = connect(socketPath);
     /* v8 ignore next 4 — Unix-socket connect always fires connect or error
        immediately; the timeout exists as a last-resort safety net. */
@@ -249,14 +254,14 @@ function maybeCleanupOwnPlaceholder(pidPath: string): void {
   }
 }
 
-async function waitForSocket(socketPath: string, deadline: number, connectTimeoutMs: number): Promise<Socket | null> {
+async function waitForSocket(socketPath: string, deadline: number, connectTimeoutMs: number, socketDir: string): Promise<Socket | null> {
   let delay = 30;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, delay));
     delay = Math.min(delay * 1.5, 300);
     if (!socketMayExist(socketPath)) continue;
     try {
-      return await connectOnce(socketPath, connectTimeoutMs);
+      return await connectOnce(socketPath, connectTimeoutMs, socketDir);
     } catch {
       // Socket appeared but daemon hasn't accepted yet — keep polling.
     }
@@ -299,7 +304,7 @@ export async function tryEmbedStandalone(
 
   let sock: Socket | null = null;
   try {
-    sock = await connectOnce(socketPath, requestTimeoutMs);
+    sock = await connectOnce(socketPath, requestTimeoutMs, socketDir);
   } catch {
     // Socket missing or daemon refused — fall through to the spawn path.
   }
@@ -315,7 +320,7 @@ export async function tryEmbedStandalone(
     // (case 8) — no outer pre-check that could shadow its branches.
     trySpawnDaemon(daemonEntry, pidPath);
     const deadline = Date.now() + spawnWaitMs;
-    sock = await waitForSocket(socketPath, deadline, requestTimeoutMs);
+    sock = await waitForSocket(socketPath, deadline, requestTimeoutMs, socketDir);
     if (!sock) {
       // Case 9: daemon never came up within the window. If the pidfile
       // still has our placeholder PID, unlink it — otherwise the next

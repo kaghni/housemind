@@ -14,6 +14,7 @@ import {
   embedUserId,
   ensurePrivateRunDir,
   isPipePath,
+  socketUsable,
   pidPathFor,
   socketPathFor,
   type DaemonRequest,
@@ -76,8 +77,8 @@ export class EmbedDaemon {
   }
 
   async start(): Promise<void> {
-    if (!ensurePrivateRunDir(this.socketDir)) {
-      throw new Error(`refusing to use ${this.socketDir}: not a private directory owned by this user`);
+    if (!ensurePrivateRunDir(this.socketDir) || !socketUsable(this.socketPath, this.socketDir)) {
+      throw new Error(`refusing to listen: ${this.socketDir} is not a private directory owned by this user`);
     }
     // Overwrite pidfile FIRST — the client wrote its own (transient) pid as a
     // placeholder during spawn to avoid a race; now that the daemon is live,
