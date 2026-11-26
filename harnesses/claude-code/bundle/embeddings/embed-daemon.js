@@ -2,7 +2,7 @@
 
 // dist/src/embeddings/daemon.js
 import { createServer } from "node:net";
-import { unlinkSync, existsSync, chmodSync as chmodSync2, lstatSync as lstatSync2, openSync, writeSync, closeSync, constants as fsConstants } from "node:fs";
+import { unlinkSync, existsSync as existsSync2, chmodSync as chmodSync2, lstatSync as lstatSync2, openSync, writeSync, closeSync, constants as fsConstants } from "node:fs";
 
 // dist/src/embeddings/nomic.js
 import { createRequire } from "node:module";
@@ -11,12 +11,20 @@ import { join as join2 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // dist/src/embeddings/protocol.js
-import { lstatSync, mkdirSync, chmodSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, chmodSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { connect } from "node:net";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 var PROTOCOL_VERSION = 1;
 function defaultSocketDir() {
-  return join(homedir(), ".hivemind", "run");
+  const preferred = join(homedir(), ".hivemind", "run");
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    const sock = join(preferred, `hivemind-embed-${process.getuid()}.sock`);
+    if (Buffer.byteLength(sock) > 100)
+      return `/tmp/hivemind-run-${process.getuid()}`;
+  }
+  return preferred;
 }
 function ensurePrivateRunDir(dir) {
   try {
@@ -39,11 +47,28 @@ var DEFAULT_DIMS = 768;
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 var DOC_PREFIX = "search_document: ";
 var QUERY_PREFIX = "search_query: ";
+function embedUserId() {
+  if (typeof process.getuid === "function")
+    return String(process.getuid());
+  let name = "";
+  try {
+    name = userInfo().username;
+  } catch {
+  }
+  return name.replace(/[^A-Za-z0-9_.-]/g, "_") || "default";
+}
+function isPipePath(p) {
+  return p.startsWith("\\\\.\\pipe\\");
+}
 function socketPathFor(uid, dir = defaultSocketDir()) {
+  if (process.platform === "win32") {
+    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 12);
+    return `\\\\.\\pipe\\hivemind-embed-${uid}-${tag}`;
+  }
   return `${dir}/hivemind-embed-${uid}.sock`;
 }
 function pidPathFor(uid, dir = defaultSocketDir()) {
-  return `${dir}/hivemind-embed-${uid}.pid`;
+  return join(dir, `hivemind-embed-${uid}.pid`);
 }
 
 // dist/src/embeddings/nomic.js
@@ -172,12 +197,22 @@ function log(tag, msg) {
   }
 }
 
+// dist/src/utils/direct-run.js
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+function isDirectRun(metaUrl) {
+  const entry = process.argv[1];
+  if (!entry)
+    return false;
+  try {
+    return resolve(fileURLToPath(metaUrl)) === resolve(entry);
+  } catch {
+    return false;
+  }
+}
+
 // dist/src/embeddings/daemon.js
 var log2 = (m) => log("embed-daemon", m);
-function getUid() {
-  const uid = typeof process.getuid === "function" ? process.getuid() : void 0;
-  return uid !== void 0 ? String(uid) : process.env.USER ?? "default";
-}
 function writePidFileNoFollow(pidPath, pid) {
   try {
     if (lstatSync2(pidPath).isSymbolicLink())
@@ -202,7 +237,7 @@ var EmbedDaemon = class {
   daemonPath;
   socketDir;
   constructor(opts = {}) {
-    const uid = getUid();
+    const uid = embedUserId();
     const dir = opts.socketDir ?? defaultSocketDir();
     this.socketDir = dir;
     this.socketPath = socketPathFor(uid, dir);
@@ -216,7 +251,7 @@ var EmbedDaemon = class {
       throw new Error(`refusing to use ${this.socketDir}: not a private directory owned by this user`);
     }
     writePidFileNoFollow(this.pidPath, process.pid);
-    if (existsSync(this.socketPath)) {
+    if (!isPipePath(this.socketPath) && existsSync2(this.socketPath)) {
       try {
         unlinkSync(this.socketPath);
       } catch {
@@ -224,17 +259,19 @@ var EmbedDaemon = class {
     }
     this.embedder.load().then(() => log2("model ready")).catch((e) => log2(`load err: ${e.message}`));
     this.server = createServer((sock) => this.handleConnection(sock));
-    await new Promise((resolve, reject) => {
+    await new Promise((resolve2, reject) => {
       this.server.once("error", reject);
       const prevUmask = process.umask(127);
       this.server.listen(this.socketPath, () => {
         process.umask(prevUmask);
-        try {
-          chmodSync2(this.socketPath, 384);
-        } catch {
+        if (!isPipePath(this.socketPath)) {
+          try {
+            chmodSync2(this.socketPath, 384);
+          } catch {
+          }
         }
         log2(`listening on ${this.socketPath}`);
-        resolve();
+        resolve2();
       });
     });
     this.resetIdleTimer();
@@ -256,12 +293,12 @@ var EmbedDaemon = class {
     } catch {
     }
     try {
-      if (existsSync(this.socketPath))
+      if (!isPipePath(this.socketPath) && existsSync2(this.socketPath))
         unlinkSync(this.socketPath);
     } catch {
     }
     try {
-      if (existsSync(this.pidPath))
+      if (existsSync2(this.pidPath))
         unlinkSync(this.pidPath);
     } catch {
     }
@@ -307,8 +344,8 @@ var EmbedDaemon = class {
   embedQueue = [];
   embedBusy = false;
   scheduleEmbed(text, kind) {
-    return new Promise((resolve, reject) => {
-      const job = { text, kind, resolve, reject };
+    return new Promise((resolve2, reject) => {
+      const job = { text, kind, resolve: resolve2, reject };
       if (kind === "query")
         this.embedQueue.unshift(job);
       else
@@ -352,7 +389,7 @@ var EmbedDaemon = class {
     return { id: req.id, error: "unknown op" };
   }
 };
-var invokedDirectly = import.meta.url === `file://${process.argv[1]}` || process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? "");
+var invokedDirectly = isDirectRun(import.meta.url) || import.meta.url === `file://${process.argv[1]}` || process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop() ?? "");
 if (invokedDirectly) {
   const dims = process.env.HIVEMIND_EMBED_DIMS ? Number(process.env.HIVEMIND_EMBED_DIMS) : void 0;
   const idleTimeoutMs = process.env.HIVEMIND_EMBED_IDLE_MS ? Number(process.env.HIVEMIND_EMBED_IDLE_MS) : void 0;

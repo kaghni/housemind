@@ -2,7 +2,7 @@
 
 // dist/src/cli/graph-deps.js
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync2, utimesSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join as join5 } from "node:path";
 
@@ -68,19 +68,20 @@ function warn(msg) {
 }
 
 // dist/src/cli/embeddings.js
-import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync3, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { copyFileSync, chmodSync as chmodSync2, existsSync as existsSync4, lstatSync as lstatSync3, readdirSync, readFileSync as readFileSync3, readlinkSync, rmSync, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { userInfo } from "node:os";
 import { join as join4 } from "node:path";
 
 // dist/src/embeddings/protocol.js
-import { lstatSync as lstatSync2, mkdirSync as mkdirSync2, chmodSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync2, chmodSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { connect } from "node:net";
+import { homedir as homedir2, userInfo } from "node:os";
 import { join as join2 } from "node:path";
 var DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
 
 // dist/src/user-config.js
-import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname2, join as join3 } from "node:path";
 
@@ -93,7 +94,7 @@ var SHARED_DAEMON_PATH = join4(SHARED_DIR, "embed-daemon.js");
 function isGraphDepsInstalled(sharedNodeModules = SHARED_NODE_MODULES, specs = treeSitterSpecs()) {
   if (specs.length === 0)
     return false;
-  return specs.every((s) => existsSync4(join5(sharedNodeModules, s.slice(0, s.lastIndexOf("@")))));
+  return specs.every((s) => existsSync5(join5(sharedNodeModules, s.slice(0, s.lastIndexOf("@")))));
 }
 function treeSitterSpecs(pkgJsonPath = join5(pkgRoot(), "package.json")) {
   let opt = {};
@@ -154,7 +155,7 @@ function ensureGraphDeps(deps = {}) {
       } catch {
       }
       const pkgPath = join5(sharedDir, "package.json");
-      if (!existsSync4(pkgPath)) {
+      if (!existsSync5(pkgPath)) {
         writeJson(pkgPath, { name: "hivemind-embed-deps", version: "1.0.0", private: true, dependencies: {} });
       }
       logFn(`  Graph          installing tree-sitter parsers into ${sharedDir} (code-graph; ~tens of MB)`);
@@ -174,7 +175,7 @@ function ensureGraphDeps(deps = {}) {
 }
 function readMarker(marker) {
   try {
-    return existsSync4(marker) ? readFileSync4(marker, "utf8") : "";
+    return existsSync5(marker) ? readFileSync4(marker, "utf8") : "";
   } catch {
     return "";
   }
@@ -218,7 +219,7 @@ function refreshLock(lockDir) {
 }
 function releaseLock(lockDir, token) {
   try {
-    const owner = existsSync4(ownerFile(lockDir)) ? readFileSync4(ownerFile(lockDir), "utf8") : "";
+    const owner = existsSync5(ownerFile(lockDir)) ? readFileSync4(ownerFile(lockDir), "utf8") : "";
     if (owner !== token)
       return;
     rmSync2(lockDir, { recursive: true, force: true });
@@ -227,7 +228,7 @@ function releaseLock(lockDir, token) {
 }
 function recentlyFailed(attemptFile) {
   try {
-    if (!existsSync4(attemptFile))
+    if (!existsSync5(attemptFile))
       return false;
     const { lastAttemptAt } = JSON.parse(readFileSync4(attemptFile, "utf8"));
     if (typeof lastAttemptAt !== "number")
@@ -263,7 +264,7 @@ function defaultRunNpm(specs, cwd) {
   });
 }
 function defaultRunHeal(cwd, healScript = join5(pkgRoot(), "scripts", "ensure-tree-sitter.mjs")) {
-  if (!existsSync4(healScript)) {
+  if (!existsSync5(healScript)) {
     throw new Error(`heal script missing at ${healScript} \u2014 cannot validate native bindings`);
   }
   execFileSync2(process.execPath, [healScript], {
