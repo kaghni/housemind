@@ -325,7 +325,7 @@ async function main(): Promise<void> {
     let execSucceeded = false;
     const summaryBeforeExec = existsSync(tmpSummary) ? readFileSync(tmpSummary, "utf-8") : null;
     try {
-      const inv = buildClaudeInvocation(cfg.claudeBin, prompt);
+      const inv = buildClaudeInvocation(cfg.claudeBin, prompt, { read: [tmpJsonl, tmpSummary], write: tmpSummary });
       execFileSync(inv.file, inv.args, {
         ...inv.options,
         timeout: 120_000,

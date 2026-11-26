@@ -240,9 +240,15 @@ async function main(): Promise<void> {
     let execSucceeded = false;
     const summaryBeforeExec = existsSync(tmpSummary) ? readFileSync(tmpSummary, "utf-8") : null;
     try {
+      // Housemind: the transcript is untrusted text, so codex runs sandboxed
+      // (workspace-write rooted at the worker's own temp dir, where it reads
+      // the transcript and writes the summary) instead of with every approval
+      // and the sandbox bypassed.
       const inv = buildTrailingPromptInvocation(cfg.codexBin, [
         "exec",
-        "--dangerously-bypass-approvals-and-sandbox",
+        "--sandbox", "workspace-write",
+        "--cd", tmpDir,
+        "--skip-git-repo-check",
       ], prompt);
       execFileSync(inv.file, inv.args, {
         ...inv.options,

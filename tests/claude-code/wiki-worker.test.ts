@@ -290,8 +290,22 @@ describe("wiki-worker — happy path", () => {
     expect(calledArgs).toContain("--no-session-persistence");
     expect(calledArgs).toContain("--model");
     expect(calledArgs).toContain("haiku");
-    expect(calledArgs).toContain("--permission-mode");
-    expect(calledArgs).toContain("bypassPermissions");
+    // Housemind: the transcript is untrusted, so claude gets only Read/Write/
+    // Edit, no MCP, none of the user's settings, and dontAsk — and may touch
+    // only the worker's own JSONL and summary files.
+    expect(calledArgs).not.toContain("bypassPermissions");
+    expect(calledArgs).toContain("--strict-mcp-config");
+    const at = (flag: string) => calledArgs[calledArgs.indexOf(flag) + 1];
+    expect(at("--permission-mode")).toBe("dontAsk");
+    expect(at("--tools")).toBe("Read,Write,Edit");
+    expect(at("--setting-sources")).toBe("");
+    const allowed = calledArgs.slice(calledArgs.indexOf("--allowedTools") + 1);
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const rule of allowed) {
+      expect(rule).toMatch(/^(Read|Edit)\(\/\/.*\/(session\.jsonl|summary\.md)\)$/);
+    }
+    expect(allowed.some(r => /^Edit\(.*summary\.md\)$/.test(r))).toBe(true);
+    expect(allowed.some(r => /^Edit\(.*session\.jsonl\)$/.test(r))).toBe(false);
 
     // Prompt template was expanded with real values
     const prompt = calledArgs[1];
