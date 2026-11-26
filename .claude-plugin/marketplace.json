@@ -1,24 +1,18 @@
 {
   "name": "hivemind",
   "owner": {
-    "name": "Activeloop",
-    "email": "support@activeloop.ai"
+    "name": "Housemind (community fork of activeloopai/hivemind)"
   },
   "metadata": {
-    "description": "Cloud-backed persistent shared memory for AI agents powered by Deeplake",
+    "description": "Hivemind memory for Claude Code, stored in your own local Postgres (Housemind fork)",
     "version": "0.7.148"
   },
   "plugins": [
     {
       "name": "hivemind",
-      "description": "Persistent shared memory powered by Deeplake — captures all session activity and provides cross-session, cross-agent memory search",
+      "description": "Hivemind persistent memory with a local Postgres backend — captures session activity and provides cross-session memory search",
       "version": "0.7.148",
-      "source": {
-        "source": "git-subdir",
-        "url": "https://github.com/activeloopai/hivemind.git",
-        "path": "harnesses/claude-code",
-        "sha": "a2b92decc150e1537b2b596ed115d2514086786d"
-      },
+      "source": "./harnesses/claude-code",
       "homepage": "https://github.com/activeloopai/hivemind"
     }
   ]
