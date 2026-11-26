@@ -66,15 +66,21 @@ Plugin (TypeScript source, bundle rebuilt with upstream's `npm run build`):
    settings, in `dontAsk` mode (`src/hooks/wiki-worker-spawn.ts`). The codex
    variant runs sandboxed instead of `--dangerously-bypass-approvals-and-sandbox`.
 5. **The embed daemon's socket and pidfile live in `~/.hivemind/run`** (mode
-   0700) instead of world-writable `/tmp`, and the pidfile is written without
-   following symlinks (`src/embeddings/protocol.ts`, `src/embeddings/daemon.ts`).
-6. **The marketplace points at this repository** (`.claude-plugin/marketplace.json`,
+   0700; `/tmp/hivemind-run-<uid>`, also 0700 and owner-checked, when the home
+   path is too long for a Unix socket) instead of world-writable `/tmp`, and
+   the pidfile is written without following symlinks
+   (`src/embeddings/protocol.ts`, `src/embeddings/daemon.ts`).
+6. **Semantic recall works on Windows**: named-pipe transport, junction link,
+   Windows-safe user id and npm call (`src/embeddings/*`, `src/cli/embeddings.ts`).
+7. **The marketplace points at this repository** (`.claude-plugin/marketplace.json`,
    source `./harnesses/claude-code`), and the built bundle is committed so the
    plugin installs straight from it. The marketplace keeps the name `hivemind`,
    so the plugin id stays `hivemind@hivemind`, which the plugin's own cache
    cleanup and enabled-check expect.
 
-Added: `local-server/` (server, schema, tests, macOS and Windows setup).
+Added: `local-server/` (server, schema, tests, macOS and Windows setup,
+embedding-runtime installer, end-to-end recall script) and
+`.github/workflows/windows-e2e.yml`.
 
 ## Setup on macOS
 
@@ -89,8 +95,10 @@ steps were exercised by hand).
 
 2. The server. This creates the venv, a Postgres role `housemind` (not a
    superuser) and a database `housemind` it owns, generates the server's token,
-   points the plugin at the server, and starts it at login with launchd
-   (`~/Library/LaunchAgents/io.housemind.local.plist`):
+   points the plugin at the server, installs the embedding runtime that
+   automatic recall needs (`~/.hivemind/embed-deps`, several hundred MB; skip
+   with `HOUSEMIND_SKIP_EMBEDDINGS=1`), and starts the server at login with
+   launchd (`~/Library/LaunchAgents/io.housemind.local.plist`):
 
        git clone https://github.com/OWNER/housemind
        cd housemind/local-server
@@ -159,12 +167,18 @@ but expect to debug it. Reports welcome.
    `-Port`, `-PgUser`, `-PgHost`, `-PgPort`.
 3. Install the plugin as in macOS step 3.
 
-Known Windows gaps in the plugin itself (upstream behaviour, not fixed here):
+Semantic recall on Windows: upstream's embed daemon listened on a Unix socket
+path, which Windows does not have, so it never started and automatic recall
+never injected anything. Housemind uses a named pipe on Windows
+(`\\.\pipe\hivemind-embed-<user>-<hash>`), names the user without `$USER`,
+links the plugin's `node_modules` to the shared runtime with a directory
+junction (no admin rights needed), and installs that runtime with
+`scripts/install_embed_deps.py` (onnxruntime-node ships win32-x64 binaries).
+`.github/workflows/windows-e2e.yml` runs the setup script and a capture, embed
+and recall round trip on `windows-latest`; it has not run yet.
 
-- **Embeddings do not run.** The embed daemon listens on a Unix socket path,
-  which Windows does not support, and its entry-point check compares POSIX
-  paths. Capture still stores every line (with no vector) and recall falls back
-  to BM25 text search. Upstream skips its daemon tests on Windows.
+Still open on Windows (upstream behaviour):
+
 - **Absolute Windows paths to the memory folder are not intercepted.** The
   virtual filesystem catches `~/.deeplake/memory/...` (the form the plugin
   tells Claude to use) but not `C:\Users\you\.deeplake\memory\...` or
@@ -172,6 +186,8 @@ Known Windows gaps in the plugin itself (upstream behaviour, not fixed here):
   to the wrong virtual path.
 - The summary worker's permission rules use `//c/...` paths on Windows; that
   spelling is documented but untested here.
+- The named pipe uses Node's default pipe security; another account on the
+  same Windows machine could connect to it.
 
 ## Security
 
@@ -188,6 +204,13 @@ to Postgres as the `housemind` role, which is not a superuser, so even a request
 that got past these checks could not use `COPY ... TO PROGRAM` or similar.
 
 ## Tests
+
+End to end, as Claude Code runs the hooks (capture, embed daemon, automatic
+recall; needs the server, credentials and embedding runtime set up):
+
+    node local-server/scripts/e2e_recall.mjs harnesses/claude-code
+
+Server:
 
     cd local-server
     createdb housemind_test

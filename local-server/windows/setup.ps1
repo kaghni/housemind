@@ -12,7 +12,9 @@
      and points the plugin at the server with it: merges apiUrl, token and
      autoupdate=false into %USERPROFILE%\.deeplake\credentials.json without
      dropping other keys.
-  4. Registers a Task Scheduler task that starts the server at logon, and starts it now.
+  4. Installs the embedding runtime into %USERPROFILE%\.hivemind\embed-deps and
+     turns semantic recall on (skip with -SkipEmbeddings). Needs Node.js on PATH.
+  5. Registers a Task Scheduler task that starts the server at logon, and starts it now.
 
   Re-running is safe. Needs PostgreSQL from the EDB installer
   (https://www.postgresql.org/download/windows/) and Python 3.10+ (python.org or
@@ -30,7 +32,13 @@ param(
   [string]$PgUser = "postgres",
   [string]$Role = "housemind",
   [string]$PgHost = "127.0.0.1",
-  [int]$PgPort = 5432
+  [int]$PgPort = 5432,
+  [switch]$SkipEmbeddings,
+  # Non-interactive runs (CI): the postgres password, instead of a prompt.
+  [string]$PgPassword = "",
+  # Start the server for this session only, without a Task Scheduler entry
+  # (CI runners have no interactive logon for the task to run in).
+  [switch]$NoScheduledTask
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,9 +77,13 @@ $PgPass = Join-Path $PgPassDir "pgpass.conf"
 $Prefix = "${PgHost}:${PgPort}:*:${PgUser}:"
 $HasEntry = (Test-Path $PgPass) -and (Select-String -Path $PgPass -SimpleMatch $Prefix -Quiet)
 if (-not $HasEntry) {
-  $Secure = Read-Host "Password for Postgres user '$PgUser'" -AsSecureString
-  $Plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure))
+  if ($PgPassword) {
+    $Plain = $PgPassword
+  } else {
+    $Secure = Read-Host "Password for Postgres user '$PgUser'" -AsSecureString
+    $Plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+      [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure))
+  }
   # pgpass escapes ':' and '\' with a backslash.
   $Escaped = $Plain -replace '\\', '\\' -replace ':', '\:'
   New-Item -ItemType Directory -Force -Path $PgPassDir | Out-Null
@@ -130,6 +142,14 @@ Write-Host "==> server token, and pointing the plugin at http://127.0.0.1:$Port"
 & $VenvPython (Join-Path $ServerDir "scripts\configure_plugin.py") --api-url "http://127.0.0.1:$Port"
 if ($LASTEXITCODE -ne 0) { throw "configure_plugin.py failed" }
 
+Write-Host "==> embedding runtime (semantic recall)"
+if ($SkipEmbeddings) {
+  Write-Host "skipped (-SkipEmbeddings); recall will not inject context until it is installed"
+} else {
+  & $VenvPython (Join-Path $ServerDir "scripts\install_embed_deps.py")
+  if ($LASTEXITCODE -ne 0) { throw "install_embed_deps.py failed (needs Node.js and npm on PATH)" }
+}
+
 Write-Host "==> scheduled task '$TaskName' on port $Port"
 $Dsn = "dbname=$Database user=$Role host=$PgHost port=$PgPort"
 $RunServer = Join-Path $ServerDir "windows\run_server.py"
@@ -139,10 +159,15 @@ $Trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAM
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
   -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings `
-  -Principal $Principal -Force | Out-Null
-Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-Start-ScheduledTask -TaskName $TaskName
+if ($NoScheduledTask) {
+  Write-Host "(-NoScheduledTask: starting the server for this session only)"
+  Start-Process -FilePath $VenvPythonw -ArgumentList $Arguments -WorkingDirectory $ServerDir | Out-Null
+} else {
+  Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings `
+    -Principal $Principal -Force | Out-Null
+  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  Start-ScheduledTask -TaskName $TaskName
+}
 
 Write-Host "==> waiting for the server"
 # No token is sent, so a 401 is the proof the server is up.
