@@ -100,7 +100,7 @@ steps were exercised by hand).
    with `HOUSEMIND_SKIP_EMBEDDINGS=1`), and starts the server at login with
    launchd (`~/Library/LaunchAgents/io.housemind.local.plist`):
 
-       git clone https://github.com/OWNER/housemind
+       git clone https://github.com/kaghni/housemind
        cd housemind/local-server
        ./macos/install.sh
 
@@ -114,10 +114,9 @@ steps were exercised by hand).
        claude plugin uninstall hivemind@hivemind
        claude plugin marketplace remove hivemind
 
-   Then install Housemind (replace `OWNER` with the GitHub account that hosts
-   this repository):
+   Then install Housemind:
 
-       claude plugin marketplace add OWNER/housemind
+       claude plugin marketplace add kaghni/housemind
        claude plugin install hivemind@hivemind
 
    Start a new Claude Code session. Do not run `/hivemind:login`; it signs in
@@ -140,11 +139,12 @@ The installer runs `local-server/scripts/configure_plugin.py`, which merges into
 replacing itself with upstream's npm release. If the file pointed at the cloud
 before, it is first copied to `credentials.json.cloud-backup`.
 
-## Setup on Windows (untested on a real Windows machine)
+## Setup on Windows
 
-**`local-server/windows/setup.ps1` has not been run on Windows yet.** It is
-written against the documented PowerShell, Task Scheduler and libpq behaviour,
-but expect to debug it. Reports welcome.
+`.github/workflows/windows-e2e.yml` runs `setup.ps1` and a capture, embed and
+recall round trip on GitHub's `windows-latest` (passing since 2026-11-27). The
+Task Scheduler step and a real Claude Code session on Windows have not been
+run yet. Reports welcome.
 
 1. Install [PostgreSQL](https://www.postgresql.org/download/windows/) (the EDB
    installer; remember the `postgres` password) and
@@ -152,7 +152,7 @@ but expect to debug it. Reports welcome.
    [Git for Windows](https://git-scm.com/download/win) (Claude Code uses its Bash).
 2. In PowerShell:
 
-       git clone https://github.com/OWNER/housemind
+       git clone https://github.com/kaghni/housemind
        cd housemind\local-server
        powershell -ExecutionPolicy Bypass -File .\windows\setup.ps1
 
@@ -175,7 +175,7 @@ links the plugin's `node_modules` to the shared runtime with a directory
 junction (no admin rights needed), and installs that runtime with
 `scripts/install_embed_deps.py` (onnxruntime-node ships win32-x64 binaries).
 `.github/workflows/windows-e2e.yml` runs the setup script and a capture, embed
-and recall round trip on `windows-latest`; it has not run yet.
+and recall round trip on `windows-latest`.
 
 Still open on Windows (upstream behaviour):
 
